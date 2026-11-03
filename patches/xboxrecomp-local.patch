@@ -1248,7 +1248,7 @@ index db45d05..b0b00d2 100644
      # include path that "platform/xbox_winnt.h" resolves against.
      target_link_libraries(xbox_kernel PUBLIC platform kernel32 bcrypt)
 diff --git a/src/kernel/kernel.h b/src/kernel/kernel.h
-index 4a6389d..1c46969 100644
+index 4a6389d..d9877a3 100644
 --- a/src/kernel/kernel.h
 +++ b/src/kernel/kernel.h
 @@ -803,6 +803,12 @@ int      xbox_GuestCpuOn(void);
@@ -1264,7 +1264,20 @@ index 4a6389d..1c46969 100644
  int      xbox_GuestCpuHeld(void);
  int      xbox_GuestCpuIsGuestThread(void);
  int      xbox_GuestCpuRelease(int kind, uint32_t where);   /* 1 if it was held */
-@@ -1272,6 +1278,27 @@ void xbox_log(int level, const char* subsystem, const char* fmt, ...);
+@@ -812,6 +818,12 @@ void     xbox_GuestCpuPreempt(uint32_t va); /* RECOMP_BACK_EDGE with the flag se
+ int      xbox_GuestCpuEnterCallback(void);      /* 1 when it took the CPU */
+ void     xbox_GuestCpuLeaveCallback(int took);
+ unsigned long xbox_GuestCpuOwner(void);         /* the holder's tid, 0 when free */
++/* RECOMP_STALL_SECS: list this guest thread in the stall report.
++ * xbox_memory_layout.c. */
++void     xbox_StallRegisterThread(void);
++/* Finish an AC97 channel reset (RR) the write trap missed; 1 if one was
++ * pending. For a title's spin hook. xbox_memory_layout.c. */
++int      xbox_Ac97CompleteReset(void);
+ int      xbox_GuestCpuWaiting(void);            /* threads queued for it */
+ /* Read by RECOMP_BACK_EDGE: a waiter has waited its quantum; the holder
+  * hands over at its next loop back edge. Only ever accessed atomically: a
+@@ -1272,6 +1284,27 @@ void xbox_log(int level, const char* subsystem, const char* fmt, ...);
   * (port 0x80C0) reports. */
  uint32_t xbox_VblankCount(void);
  
@@ -1293,7 +1306,7 @@ index 4a6389d..1c46969 100644
   * in templates/runtime/recomp_types.h for generated code. */
  void xbox_Cpuid(uint32_t leaf, uint32_t subleaf, uint32_t out[4]);
 diff --git a/src/kernel/kernel_bridge.c b/src/kernel/kernel_bridge.c
-index 10d00f4..ee60196 100644
+index 10d00f4..3098ce0 100644
 --- a/src/kernel/kernel_bridge.c
 +++ b/src/kernel/kernel_bridge.c
 @@ -268,6 +268,38 @@ static void kernel_data_init(void)
@@ -1335,7 +1348,7 @@ index 10d00f4..ee60196 100644
      /* Object-type exports. Each gets a DISTINCT non-zero value rather than 0.
       *
       * They were all zero, which is wrong twice over: a title that null-checks
-@@ -744,6 +776,7 @@ static DWORD WINAPI bridge_thread_main(LPVOID param)
+@@ -744,12 +776,14 @@ static DWORD WINAPI bridge_thread_main(LPVOID param)
      }
      free(s);
  
@@ -1343,7 +1356,14 @@ index 10d00f4..ee60196 100644
      /* A guest thread: it drains queued DPCs at its raises and releases
       * (kernel_hal.c) and shares one host core with the others
       * (kernel_thread.c). The timer, ack and device-model threads do
-@@ -1846,6 +1879,53 @@ static void bridge_HalReturnToFirmware(void)
+      * neither. */
+     xbox_DpcMarkGuestThread();
+     xbox_GuestThreadPin("guest-worker");
++    xbox_StallRegisterThread();
+     guest_cpu_join();
+     bridge_run_thread_inline(fn, ctx1, ctx2);
+     guest_cpu_part();
+@@ -1846,6 +1880,53 @@ static void bridge_HalReturnToFirmware(void)
                      waited);
      }
  
@@ -1397,7 +1417,7 @@ index 10d00f4..ee60196 100644
      xbox_HalReturnToFirmware(routine);
  }
  
-@@ -2002,7 +2082,128 @@ static HANDLE ke_guest_event_prepare(uint32_t guest_va, int *type)
+@@ -2002,7 +2083,128 @@ static HANDLE ke_guest_event_prepare(uint32_t guest_va, int *type)
      return h;
  }
  
@@ -1527,7 +1547,7 @@ index 10d00f4..ee60196 100644
  static void bridge_KeSetEvent(void)
  {
      uint32_t guest_va = STACK_ARG(0);
-@@ -2024,6 +2225,16 @@ static void bridge_KeSetEvent(void)
+@@ -2024,6 +2226,16 @@ static void bridge_KeSetEvent(void)
          }
      }
      h = ke_shadow_lookup(guest_va);
@@ -1544,7 +1564,7 @@ index 10d00f4..ee60196 100644
      if (!h)
          h = bridge_resolve_handle(guest_va);
      if (!h)
-@@ -2035,6 +2246,24 @@ static void bridge_KeSetEvent(void)
+@@ -2035,6 +2247,24 @@ static void bridge_KeSetEvent(void)
  }
  
  /* ── KeWaitForSingleObject (ordinal 159) ─────────────────── */
@@ -1569,7 +1589,7 @@ index 10d00f4..ee60196 100644
  static void bridge_KeWaitForSingleObject(void)
  {
      uint32_t object = STACK_ARG(0);
-@@ -2055,11 +2284,19 @@ static void bridge_KeWaitForSingleObject(void)
+@@ -2055,11 +2285,19 @@ static void bridge_KeWaitForSingleObject(void)
                  (BOOLEAN)alertable, XBOX_TO_NATIVE(timeout_ptr));
              if (g_eax == 0 && type == 1)               /* synchronization: consumed */
                  BRIDGE_MEM32(object + 4) = 0;
@@ -1589,7 +1609,7 @@ index 10d00f4..ee60196 100644
      if (!h)
          h = bridge_resolve_handle(object);
      if (!h)
-@@ -2068,6 +2305,7 @@ static void bridge_KeWaitForSingleObject(void)
+@@ -2068,6 +2306,7 @@ static void bridge_KeWaitForSingleObject(void)
      g_eax = (uint32_t)xbox_KeWaitForSingleObject(
          h, wait_reason, wait_mode,
          (BOOLEAN)alertable, XBOX_TO_NATIVE(timeout_ptr));
@@ -1597,7 +1617,7 @@ index 10d00f4..ee60196 100644
  }
  
  /* ── NtWaitForSingleObject (ordinal 233) ─────────────────── */
-@@ -2427,6 +2665,8 @@ static void bridge_AvSetDisplayMode(void)
+@@ -2427,6 +2666,8 @@ static void bridge_AvSetDisplayMode(void)
           * correctly a few megabytes away. */
          if (fb_va && fb_va < XBOX_CONTIG_SIZE)
              fb_va = XBOX_CONTIG_BASE + fb_va;
@@ -1606,7 +1626,7 @@ index 10d00f4..ee60196 100644
  
          xbox_FramebufferWindowSet(fb_va, pitch);
          xbox_FramebufferWindowStart();
-@@ -2528,6 +2768,11 @@ static void bridge_HalReadSMCTrayState(void)
+@@ -2528,6 +2769,11 @@ static void bridge_HalReadSMCTrayState(void)
   *
   * Returns 1 if the routine was found and called.
   */
@@ -1618,7 +1638,7 @@ index 10d00f4..ee60196 100644
  static int kernel_run_dpc(uint32_t dpc_va, uint32_t arg1, uint32_t arg2)
  {
      uint32_t routine, context;
-@@ -2539,6 +2784,8 @@ static int kernel_run_dpc(uint32_t dpc_va, uint32_t arg1, uint32_t arg2)
+@@ -2539,6 +2785,8 @@ static int kernel_run_dpc(uint32_t dpc_va, uint32_t arg1, uint32_t arg2)
      context = BRIDGE_MEM32(dpc_va + 16);
      if (!routine)
          return 0;
@@ -1627,7 +1647,7 @@ index 10d00f4..ee60196 100644
  
      fn = recomp_lookup(routine);
      if (!fn) fn = recomp_lookup_manual(routine);
-@@ -2580,6 +2827,9 @@ static int kernel_run_dpc(uint32_t dpc_va, uint32_t arg1, uint32_t arg2)
+@@ -2580,6 +2828,9 @@ static int kernel_run_dpc(uint32_t dpc_va, uint32_t arg1, uint32_t arg2)
   * The lock is the one-CPU gate the device models deliver ISRs under (one
   * for all interrupts, not the interrupt object's own).
   */
@@ -1637,7 +1657,7 @@ index 10d00f4..ee60196 100644
  static void bridge_KeSynchronizeExecution(void)
  {
      uint32_t routine = STACK_ARG(1);
-@@ -2614,7 +2864,10 @@ static void bridge_KeSynchronizeExecution(void)
+@@ -2614,7 +2865,10 @@ static void bridge_KeSynchronizeExecution(void)
      xbox_DispatchGateEnter();
      {
          int took = xbox_GuestCpuEnterCallback();
@@ -1649,7 +1669,7 @@ index 10d00f4..ee60196 100644
          xbox_GuestCpuLeaveCallback(took);
      }
      xbox_DispatchGateLeave();
-@@ -2794,19 +3047,34 @@ static int kernel_call_isr(uint32_t vector)
+@@ -2794,19 +3048,34 @@ static int kernel_call_isr(uint32_t vector)
   * bit 24 to say the PCRTC block is the source. Without those the handler looks,
   * finds nothing, and correctly declines.
   *
@@ -1688,7 +1708,7 @@ index 10d00f4..ee60196 100644
  
  /* Milliseconds on the performance counter, for the vblank schedule, the
   * kernel timers and the vblank ack wait. GetTickCount64 is not good enough
-@@ -3043,256 +3311,118 @@ static int kernel_vblank_mode(void)
+@@ -3043,256 +3312,118 @@ static int kernel_vblank_mode(void)
  /* The one vblank count. The tick increments it directly, the 60 Hz
   * schedule through kernel_vblank_count; only one of the two ever runs. */
  static volatile LONG g_vblank_total;
@@ -2033,7 +2053,7 @@ index 10d00f4..ee60196 100644
          if (n++ < 3)
              fprintf(stderr, "  [NV2A] vblank -> ISR %s\n",
                      claimed < 0 ? "not callable" :
-@@ -3348,6 +3478,450 @@ static int kernel_drain_dpcs(int *ran)
+@@ -3348,6 +3479,450 @@ static int kernel_drain_dpcs(int *ran)
      }
  }
  
@@ -2484,7 +2504,7 @@ index 10d00f4..ee60196 100644
  /* The timer thread's drain, for tests/irq_progress: the timer thread itself
   * cannot start without a title's TLS image for its TIB. */
  int xbox_DpcDrainTimer(int *ran)
-@@ -3379,6 +3953,112 @@ int xbox_DpcDrainHere(void)
+@@ -3379,6 +3954,112 @@ int xbox_DpcDrainHere(void)
   * Initializes a DPC object. The Xbox KDPC structure is 32 bytes.
   * We zero it and set the routine and context pointers.
   */
@@ -2597,7 +2617,7 @@ index 10d00f4..ee60196 100644
  static void bridge_KeInitializeDpc(void)
  {
      uint32_t dpc_va = STACK_ARG(0);
-@@ -3401,6 +4081,7 @@ static void bridge_KeInitializeDpc(void)
+@@ -3401,6 +4082,7 @@ static void bridge_KeInitializeDpc(void)
      BRIDGE_MEM16(dpc_va + 0) = 0x13;   /* Type */
      BRIDGE_MEM32(dpc_va + 12) = routine; /* DeferredRoutine */
      BRIDGE_MEM32(dpc_va + 16) = context; /* DeferredContext */
@@ -2605,7 +2625,7 @@ index 10d00f4..ee60196 100644
      g_eax = 0;
  }
  
-@@ -3614,9 +4295,19 @@ static int kernel_timer_paced(void)
+@@ -3614,9 +4296,19 @@ static int kernel_timer_paced(void)
  {
      static int paced = -1;
  
@@ -2628,7 +2648,7 @@ index 10d00f4..ee60196 100644
      return paced;
  }
  
-@@ -3695,6 +4386,13 @@ static int kernel_fire_timers(long long now, long long *next_due_ms)
+@@ -3695,6 +4387,13 @@ static int kernel_fire_timers(long long now, long long *next_due_ms)
   * vblank or the 10 ms tick, and the title's vblank callback, which runs in
   * such a DPC, came up to 10 ms late -- the flip landed late with it. Now the
   * next pass comes within 1 ms while DPCs wait on the gate. */
@@ -2642,7 +2662,7 @@ index 10d00f4..ee60196 100644
  static void kernel_timer_loop_ns(void)
  {
      const uint64_t ms = 1000000u;
-@@ -3763,6 +4461,7 @@ static DWORD WINAPI kernel_timer_thread(LPVOID unused)
+@@ -3763,6 +4462,7 @@ static DWORD WINAPI kernel_timer_thread(LPVOID unused)
          }
          g_fs_base = tib;
      }
@@ -2650,7 +2670,7 @@ index 10d00f4..ee60196 100644
  
      if (!kernel_timer_paced()) {
          /* Neither the 60 Hz vblank nor the gate: the 10 ms tick, the
-@@ -3772,10 +4471,14 @@ static DWORD WINAPI kernel_timer_thread(LPVOID unused)
+@@ -3772,10 +4472,14 @@ static DWORD WINAPI kernel_timer_thread(LPVOID unused)
              long long timer_due;
              int ran;
  
@@ -2669,7 +2689,7 @@ index 10d00f4..ee60196 100644
          }
      }
  
-@@ -4097,6 +4800,9 @@ static HANDLE bridge_resolve_handle(uint32_t token)
+@@ -4097,6 +4801,9 @@ static HANDLE bridge_resolve_handle(uint32_t token)
      return (HANDLE)(uintptr_t)token;
  }
  
@@ -2679,7 +2699,7 @@ index 10d00f4..ee60196 100644
  static HANDLE bridge_take_handle(uint32_t token)
  {
      if ((token & 0xFF000000u) == BRIDGE_HANDLE_TAG) {
-@@ -4819,6 +5525,21 @@ static void bridge_NtWriteFile(void)
+@@ -4819,6 +5526,21 @@ static void bridge_NtWriteFile(void)
      }
      g_eax = (uint32_t)xbox_NtWriteFile(handle, NULL, NULL, NULL, &ios,
                  XBOX_TO_NATIVE(buffer_va), length, poff);
@@ -2701,7 +2721,7 @@ index 10d00f4..ee60196 100644
      bridge_write_iostatus(iostatus, ios.Status, (uint32_t)ios.Information);
      bridge_complete_file_io(STACK_ARG(1), STACK_ARG(2), STACK_ARG(3),
                              iostatus);
-@@ -5007,25 +5728,84 @@ static void bridge_NtQueryDirectoryFile(void)
+@@ -5007,25 +5729,84 @@ static void bridge_NtQueryDirectoryFile(void)
      bridge_write_iostatus(ios_va, ios.Status, (uint32_t)ios.Information);
  }
  
@@ -2790,7 +2810,7 @@ index 10d00f4..ee60196 100644
      if (retlen_va) BRIDGE_MEM32(retlen_va) = (uint32_t)len;
  
      /* Say so when the buffer could not be filled.
-@@ -5538,10 +6318,12 @@ static void bridge_KeQueryBasePriorityThread(void)
+@@ -5538,10 +6319,12 @@ static void bridge_KeQueryBasePriorityThread(void)
          XBOX_TO_NATIVE(STACK_ARG(0)));
  }
  
@@ -2805,7 +2825,7 @@ index 10d00f4..ee60196 100644
  }
  
  /* ── KeStallExecutionProcessor (ordinal 151, 1 arg) */
-@@ -8446,6 +9228,8 @@ static void bridge_KePulseEvent(void)
+@@ -8446,6 +9229,8 @@ static void bridge_KePulseEvent(void)
          }
      }
      h = ke_shadow_lookup(guest_va);
@@ -2814,7 +2834,7 @@ index 10d00f4..ee60196 100644
      if (!h)
          h = XBOX_TO_NATIVE(guest_va);
      if (h)
-@@ -8514,6 +9298,14 @@ static void bridge_KeResetEvent(void)
+@@ -8514,6 +9299,14 @@ static void bridge_KeResetEvent(void)
          }
      }
      h = ke_shadow_lookup(guest_va);
@@ -2829,7 +2849,7 @@ index 10d00f4..ee60196 100644
      if (!h)
          h = XBOX_TO_NATIVE(guest_va);
      if (h)
-@@ -8529,9 +9321,11 @@ static void bridge_KeResumeThread(void)
+@@ -8529,9 +9322,11 @@ static void bridge_KeResumeThread(void)
      if (!hThread)
          hThread = XBOX_TO_NATIVE(STACK_ARG(0));
  
@@ -2844,7 +2864,7 @@ index 10d00f4..ee60196 100644
          g_eax = 0;
  }
  
-@@ -8542,9 +9336,11 @@ static void bridge_KeSuspendThread(void)
+@@ -8542,9 +9337,11 @@ static void bridge_KeSuspendThread(void)
      if (!hThread)
          hThread = XBOX_TO_NATIVE(STACK_ARG(0));
  
@@ -2859,7 +2879,7 @@ index 10d00f4..ee60196 100644
          g_eax = 0;
  }
  
-@@ -8746,6 +9542,16 @@ static void bridge_KeSetEventBoostPriority(void)
+@@ -8746,6 +9543,16 @@ static void bridge_KeSetEventBoostPriority(void)
      (void)increment;
  
      h = ke_shadow_lookup(guest_va);
@@ -2876,7 +2896,7 @@ index 10d00f4..ee60196 100644
      if (!h)
          h = XBOX_TO_NATIVE(guest_va);
      if (h)
-@@ -8763,11 +9569,11 @@ static void bridge_KeSetPriorityProcess(void)
+@@ -8763,11 +9570,11 @@ static void bridge_KeSetPriorityProcess(void)
  }
  
  /* --- KeSetPriorityThread (ordinal 148, 2 args = 8 bytes) --- */
@@ -2891,7 +2911,7 @@ index 10d00f4..ee60196 100644
  }
  
  /* --- KeTestAlertThread (ordinal 155, 1 arg = 4 bytes) --- */
-@@ -10844,6 +11650,8 @@ static void kernel_thunk_dispatch_body(void)
+@@ -10844,6 +11651,8 @@ static void kernel_thunk_dispatch_body(void)
          DWORD now = GetTickCount();
          if (last_summary_tick == 0) last_summary_tick = now;
          if (now - last_summary_tick >= 2000 && g_kernel_call_count > 200) {
@@ -2900,7 +2920,7 @@ index 10d00f4..ee60196 100644
              fprintf(stderr, "  [KERNEL] summary: %lld total calls, latest ordinal %u (slot %d) esp=0x%08X\n",
                      g_kernel_call_count, ordinal, slot, g_esp);
              /* And which ones, ranked. "Latest" names whatever the sample
-@@ -11050,6 +11858,151 @@ void xbox_kernel_set_ordinal_remap(const unsigned short *map, int count)
+@@ -11050,6 +11859,151 @@ void xbox_kernel_set_ordinal_remap(const unsigned short *map, int count)
      g_ordinal_remap_count = count;
  }
  
@@ -3052,7 +3072,7 @@ index 10d00f4..ee60196 100644
  void xbox_kernel_bridge_init(void)
  {
      int i;
-@@ -11063,6 +12016,8 @@ void xbox_kernel_bridge_init(void)
+@@ -11063,6 +12017,8 @@ void xbox_kernel_bridge_init(void)
       * other thread. */
      xbox_DpcMarkGuestThread();
      guest_cpu_join();
@@ -3061,7 +3081,7 @@ index 10d00f4..ee60196 100644
      fprintf(stderr, "  Kernel thunk bridge: resolving %d entries at 0x%08X\n",
              g_thunk_table_count, g_thunk_table_base);
  
-@@ -11194,3 +12149,17 @@ void xbox_kernel_bridge_init(void)
+@@ -11194,3 +12150,17 @@ void xbox_kernel_bridge_init(void)
              KERNEL_VA_BASE, KERNEL_VA_BASE + (resolved - 1) * 4);
  
  }
@@ -13824,7 +13844,7 @@ index 8acb0af..0bd5095 100644
 +
  #endif
 diff --git a/src/kernel/xbox_memory_layout.c b/src/kernel/xbox_memory_layout.c
-index b723a92..be01894 100644
+index b723a92..61b6645 100644
 --- a/src/kernel/xbox_memory_layout.c
 +++ b/src/kernel/xbox_memory_layout.c
 @@ -19,7 +19,6 @@
@@ -13861,7 +13881,44 @@ index b723a92..be01894 100644
  
      /* Interrupt status registers. These are write-1-to-clear on hardware, so
       * an ISR "clearing" one writes the pending bit back -- against plain RAM
-@@ -1143,59 +1154,12 @@ static void counter_mirrors_tick(void)
+@@ -610,6 +621,36 @@ static void ac97_clear_reset_bits(void)
+     }
+ }
+ 
++/* Finish any channel reset the trap missed. A write that lands while another
++ * thread has the page open for its own single step is never trapped, and if
++ * it lands after that thread's sweep its RR bit stays set for good: the
++ * title's reset loop then spins forever (Swords to a Gunfight 2, about one
++ * match in four). The controller always finishes a reset, so a title's spin
++ * hook can call this when it sees RR still set. Returns 1 if a bit was
++ * cleared. */
++int xbox_Ac97CompleteReset(void)
++{
++#if defined(_WIN32)
++    uint32_t off;
++    int pending = 0;
++    DWORD old;
++
++    if (!g_ac97_page)
++        return 0;
++    for (off = 0x10B; off < 0x180; off += 0x10)
++        if (*((volatile uint8_t *)g_ac97_page + off) & AC97_RR)
++            pending = 1;
++    if (!pending
++            || !VirtualProtect(g_ac97_page, AC97_TRAP_BYTES, PAGE_READWRITE, &old))
++        return 0;
++    ac97_clear_reset_bits();
++    VirtualProtect(g_ac97_page, AC97_TRAP_BYTES, PAGE_READONLY, &old);
++    return 1;
++#else
++    return 0;
++#endif
++}
++
+ static LONG CALLBACK ac97_write_veh(PEXCEPTION_POINTERS ep)
+ {
+ #if defined(_WIN32)
+@@ -1143,59 +1184,12 @@ static void counter_mirrors_tick(void)
  #define XBOX_MAX_FRAME_COUNTERS 4
  #define XBOX_FRAME_PERIOD_MS    16      /* ~60 Hz */
  
@@ -13921,7 +13978,7 @@ index b723a92..be01894 100644
  
  int xbox_Nv2aFrameCounter(uint32_t device_ptr_va, uint32_t counter_off)
  {
-@@ -1229,8 +1193,18 @@ void xbox_Nv2aFrameCounterFlip(void)
+@@ -1229,8 +1223,18 @@ void xbox_Nv2aFrameCounterFlip(void)
      g_frame_counter_flip_ms = GetTickCount();
      if (!g_frame_counter_flip_ms)
          g_frame_counter_flip_ms = 1;          /* 0 means "never" */
@@ -13942,7 +13999,7 @@ index b723a92..be01894 100644
  }
  
  static void frame_counters_tick(void)
-@@ -1252,8 +1226,18 @@ static void frame_counters_tick(void)
+@@ -1252,8 +1256,18 @@ static void frame_counters_tick(void)
      }
      g_frame_counter_last_ms = now;
  
@@ -13963,7 +14020,7 @@ index b723a92..be01894 100644
  }
  
  /* Guest VA of the title's GPU fence word, found through the first registered
-@@ -1309,11 +1293,57 @@ static void fence_mirrors_tick(void)
+@@ -1309,11 +1323,57 @@ static void fence_mirrors_tick(void)
      }
  }
  
@@ -14025,7 +14082,7 @@ index b723a92..be01894 100644
  
  /* The display framebuffer, as reported by AvSetDisplayMode. Checksummed once a
   * second so a run can answer the only question that matters before building a
-@@ -1373,14 +1403,6 @@ static void framebuffer_probe_tick(void)
+@@ -1373,14 +1433,6 @@ static void framebuffer_probe_tick(void)
      fflush(stderr);
  }
  
@@ -14040,7 +14097,7 @@ index b723a92..be01894 100644
  /* Clear the request bits "hardware" would clear on its own.
   *
   * Also called by the pushbuffer walker between commands. This thread executes
-@@ -1390,40 +1412,97 @@ static void framebuffer_probe_tick(void)
+@@ -1390,40 +1442,97 @@ static void framebuffer_probe_tick(void)
   * and a level load, thousands of kickoffs long, looked frozen. Clearing them
   * from inside the walk answers the kickoff within a few hundred commands,
   * without a thread of its own spinning on a host core. */
@@ -14161,7 +14218,7 @@ index b723a92..be01894 100644
  }
  
  /* One word of the NV2A register file (offset from the register base), or NULL
-@@ -1440,20 +1519,7 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
+@@ -1440,20 +1549,7 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
  {
      volatile uint32_t *regs = (volatile uint32_t *)param;
      while (!InterlockedCompareExchange(&g_nv2a_ack_stop, 0, 0)) {
@@ -14183,7 +14240,7 @@ index b723a92..be01894 100644
          for (size_t i = 0; i < sizeof(NV2A_IDLE) / sizeof(NV2A_IDLE[0]); i++) {
              volatile uint32_t *r =
                  (volatile uint32_t *)((char *)regs + NV2A_IDLE[i].offset);
-@@ -1474,7 +1540,14 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
+@@ -1474,7 +1570,14 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
           *
           * The advance now happens after the scan, further down, which is
           * also the only ordering that gives the title real back-pressure. */
@@ -14199,7 +14256,7 @@ index b723a92..be01894 100644
          dsp_ack_tick();
          poke_tick();
          counter_mirrors_tick();
-@@ -1502,8 +1575,9 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
+@@ -1502,8 +1605,9 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
              static uint32_t get_written = 0xFFFFFFFFu;  /* GET as we last left it */
              DWORD now_ms = GetTickCount();
              uint32_t put = *(volatile uint32_t *)((char *)regs + NV2A_USER_DMA_PUT);
@@ -14211,7 +14268,7 @@ index b723a92..be01894 100644
                  /* Survey the segment the title just submitted, once. */
                  {
                      extern void nv2a_pb_scan(uint32_t);
-@@ -1554,14 +1628,48 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
+@@ -1554,14 +1658,48 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
                              nv2a_pb_scan_segment(XBOX_CONTIG_BASE | (last_put & 0x0FFFFFFFu),
                                                   XBOX_CONTIG_BASE | (put      & 0x0FFFFFFFu));
                          } else if (last_put && put < last_put) {
@@ -14268,7 +14325,7 @@ index b723a92..be01894 100644
                          }
                      }
                      /* Periodic, because what the title submits at init is not
-@@ -1591,6 +1699,8 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
+@@ -1591,6 +1729,8 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
                      get_written = put;
                  }
                  last_put = put; last_put_ms = now_ms;
@@ -14277,7 +14334,7 @@ index b723a92..be01894 100644
                  /* GET as well as PUT. A title that stops submitting has either
                   * finished or is spinning on the GPU catching up, and only GET
                   * tells those apart -- D3D waits for GET to reach PUT before it
-@@ -1600,7 +1710,11 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
+@@ -1600,7 +1740,11 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
                   * in its device struct rather than assuming 0xFD800000, and
                   * mirroring the wrong block leaves it spinning on a GET that
                   * never moves. */
@@ -14290,7 +14347,7 @@ index b723a92..be01894 100644
                      uint32_t g = *(volatile uint32_t *)
                                   ((char *)regs + NV2A_USER_DMA_GET);
                      fprintf(stderr, "  [NV2A] DMA_PUT = 0x%08X  DMA_GET = "
-@@ -1637,6 +1751,8 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
+@@ -1637,6 +1781,8 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
          *(volatile uint32_t *)((uintptr_t)(XBOX_KERNEL_DATA_BASE + KDATA_TICK_COUNT)
                                 + g_memory_offset) = GetTickCount();
  
@@ -14299,7 +14356,7 @@ index b723a92..be01894 100644
          Sleep(0);  /* yield; the waiter is spinning on another core */
      }
      return 0;
-@@ -1716,6 +1832,17 @@ extern volatile uint32_t g_icall_trace_idx;
+@@ -1716,6 +1862,17 @@ extern volatile uint32_t g_icall_trace_idx;
  void recomp_abi_violation_log(uint32_t va, uint32_t ebx0, uint32_t esi0,
                                uint32_t edi0, uint32_t esp0)
  {
@@ -14317,7 +14374,7 @@ index b723a92..be01894 100644
      enum { SLOTS = 32 };
      static uint32_t seen[SLOTS];
      static uint64_t hits[SLOTS];
-@@ -2431,6 +2558,17 @@ static DWORD WINAPI xbox_watchdog_thread(LPVOID unused)
+@@ -2431,6 +2588,17 @@ static DWORD WINAPI xbox_watchdog_thread(LPVOID unused)
                  WD_NV2A(NV2A_PFIFO_DMA_PUT), WD_NV2A(NV2A_PFIFO_DMA_GET),
                  WD_NV2A(NV2A_PFIFO_REF), WD_NV2A(NV2A_PFIFO_DMA_SUBROUTINE));
  #undef WD_NV2A
@@ -14335,7 +14392,190 @@ index b723a92..be01894 100644
      }
  
      for (i = 0; i < 400 && esp; i++) {
-@@ -3212,7 +3350,7 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
+@@ -2458,11 +2626,15 @@ static DWORD WINAPI xbox_watchdog_thread(LPVOID unused)
+     return 0;
+ }
+ 
++void xbox_StallStart(void);
++
+ void xbox_WatchdogStart(void)
+ {
+     const char *secs = getenv("RECOMP_WATCHDOG_SECS");
+     HANDLE h;
+ 
++    xbox_StallRegisterThread();
++    xbox_StallStart();
+     if (!secs || !*secs)
+         return;
+     s_watchdog_secs = (unsigned)atoi(secs);
+@@ -2481,6 +2653,166 @@ void xbox_WatchdogStart(void)
+         CloseHandle(h);
+ }
+ 
++/* ---- RECOMP_STALL_SECS: report every guest thread when flips stop -------
++ *
++ * The watchdog fires at a fixed time and looks at the main thread only. A
++ * freeze that comes at a different moment each run, in a title with half a
++ * dozen guest threads, needs the opposite: wait for the picture to stop, then
++ * say where every thread is. Each guest thread registers itself (the main
++ * thread from xbox_WatchdogStart, workers from bridge_thread_main); when the
++ * flip count has not moved for RECOMP_STALL_SECS seconds the monitor prints,
++ * per thread, its guest registers, the guest stack words that look like return
++ * addresses, and its native stack (suspended, unwound with RtlVirtualUnwind,
++ * as exe RVAs for tools/debug/sym.py). Twice, a second apart, so a thread that
++ * is spinning shows different values from one that is blocked. Then it exits
++ * with 4 unless RECOMP_STALL_EXIT=0. */
++#define STALL_MAX_THREADS 32
++static struct stall_thread {
++    HANDLE h;
++    DWORD tid;
++    uint32_t *esp, *ebp, *regs[6];
++} s_stall_threads[STALL_MAX_THREADS];
++static volatile LONG s_stall_nthreads;
++
++void xbox_StallRegisterThread(void)
++{
++    LONG i = InterlockedIncrement(&s_stall_nthreads) - 1;
++    struct stall_thread *t;
++    HANDLE h;
++
++    if (i >= STALL_MAX_THREADS)
++        return;
++    if (!DuplicateHandle(GetCurrentProcess(), GetCurrentThread(),
++                         GetCurrentProcess(), &h, 0, FALSE,
++                         DUPLICATE_SAME_ACCESS))
++        h = NULL;
++    t = &s_stall_threads[i];
++    t->tid = GetCurrentThreadId();
++    t->esp = &g_esp; t->ebp = &g_ebp;
++    t->regs[0] = &g_eax; t->regs[1] = &g_ecx; t->regs[2] = &g_edx;
++    t->regs[3] = &g_ebx; t->regs[4] = &g_esi; t->regs[5] = &g_edi;
++    MemoryBarrier();
++    t->h = h;
++}
++
++static void stall_report_thread(struct stall_thread *t, const uint8_t *mem)
++{
++    uint32_t esp = *t->esp, k, shown = 0;
++    CONTEXT c;
++    uintptr_t base = (uintptr_t)GetModuleHandleA(NULL);
++
++    fprintf(stderr, "  [STALL] tid %lu%s: esp=%08X ebp=%08X eax=%08X ecx=%08X"
++                    " edx=%08X ebx=%08X esi=%08X edi=%08X\n",
++            t->tid, xbox_GuestCpuOwner() == t->tid ? " (holds guest CPU)" : "",
++            esp, *t->ebp, *t->regs[0], *t->regs[1], *t->regs[2], *t->regs[3],
++            *t->regs[4], *t->regs[5]);
++    /* Words in the XBE's code range: return addresses, mostly. */
++    fprintf(stderr, "    guest:");
++    for (k = 0; k < 1024 && shown < 24; k++) {
++        uint32_t a = esp + k * 4, v;
++        if (!peek_readable(a))
++            break;
++        v = *(const uint32_t *)(mem + a);
++        if (v >= 0x00011000u && v < 0x003A0000u) {
++            fprintf(stderr, " %08X", v);
++            shown++;
++        }
++    }
++    fprintf(stderr, "\n    host:");
++    if (!t->h || t->tid == GetCurrentThreadId()) {
++        fprintf(stderr, " (no handle)\n");
++        return;
++    }
++    if (SuspendThread(t->h) == (DWORD)-1) {
++        fprintf(stderr, " (gone)\n");
++        return;
++    }
++    memset(&c, 0, sizeof(c));
++    c.ContextFlags = CONTEXT_CONTROL | CONTEXT_INTEGER;
++    if (GetThreadContext(t->h, &c)) {
++#if defined(_M_X64)
++        for (k = 0; k < 20 && c.Rip; k++) {
++            DWORD64 img = 0, frame = 0;
++            PVOID handler_data = NULL;
++            PRUNTIME_FUNCTION f = RtlLookupFunctionEntry(c.Rip, &img, NULL);
++            if (img == base)
++                fprintf(stderr, " +%llX", (unsigned long long)(c.Rip - base));
++            else
++                fprintf(stderr, " %llX", (unsigned long long)c.Rip);
++            if (!f) {           /* leaf: return address at rsp */
++                c.Rip = *(DWORD64 *)c.Rsp;
++                c.Rsp += 8;
++                continue;
++            }
++            RtlVirtualUnwind(UNW_FLAG_NHANDLER, img, c.Rip, f, &c,
++                             &handler_data, &frame, NULL);
++        }
++#else
++        fprintf(stderr, " eip=%lX", (unsigned long)c.Eip);
++#endif
++    }
++    ResumeThread(t->h);
++    fprintf(stderr, "\n");
++}
++
++static DWORD WINAPI xbox_stall_thread(LPVOID p)
++{
++    unsigned secs = (unsigned)(uintptr_t)p, still = 0, round;
++    uint32_t last = xbox_Nv2aFlipCount();
++    const char *ex = getenv("RECOMP_STALL_EXIT");
++
++    for (;;) {
++        uint32_t now;
++        Sleep(250);
++        now = xbox_Nv2aFlipCount();
++        if (now != last || !now) {
++            last = now;
++            still = 0;
++            continue;
++        }
++        if (++still < secs * 4)
++            continue;
++        for (round = 0; round < 2; round++) {
++            LONG i, n = s_stall_nthreads;
++            fprintf(stderr, "[STALL] no flip for %us at flip %u (sample %u),"
++                            " icalls %llu, guest CPU tid %lu\n",
++                    secs + round, now, round + 1,
++                    (unsigned long long)g_icall_count, xbox_GuestCpuOwner());
++            if (n > STALL_MAX_THREADS)
++                n = STALL_MAX_THREADS;
++            for (i = 0; i < n; i++)
++                if (s_stall_threads[i].h)
++                    stall_report_thread(&s_stall_threads[i],
++                                        (const uint8_t *)g_memory_offset);
++            xbox_PeekSample("stall");
++            fflush(stderr);
++            Sleep(1000);
++        }
++        if (!(ex && *ex == '0')) {
++            apu_wav_close_nowait(500);
++            _exit(4);
++        }
++        while (xbox_Nv2aFlipCount() == now)
++            Sleep(250);
++        last = xbox_Nv2aFlipCount();
++        still = 0;
++    }
++    return 0;
++}
++
++void xbox_StallStart(void)
++{
++    const char *secs = getenv("RECOMP_STALL_SECS");
++    unsigned n = secs ? (unsigned)atoi(secs) : 0;
++    HANDLE h;
++
++    if (!n)
++        return;
++    h = CreateThread(NULL, 0, xbox_stall_thread, (LPVOID)(uintptr_t)n, 0, NULL);
++    if (h)
++        CloseHandle(h);
++}
++
+ /* SSE. 128 bits of architectural state, per-thread like the rest. */
+ RECOMP_TLS RecompMmx g_mm0, g_mm1, g_mm2, g_mm3;
+ RECOMP_TLS RecompMmx g_mm4, g_mm5, g_mm6, g_mm7;
+@@ -3212,7 +3544,7 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
          g_nv2a_memory = layout_commit_at((LPVOID)nv2a_native, XBOX_NV2A_SIZE);
          /* The pushbuffer survey rides on the same poll, so either
           * variable arms it. */
@@ -14344,7 +14584,7 @@ index b723a92..be01894 100644
          s_nv2a_trace = getenv("RECOMP_NV2A_TRACE") != NULL
                      || getenv("RECOMP_PB_SCAN") != NULL
                      || getenv("RECOMP_PB_EXEC") != NULL;
-@@ -3484,6 +3622,45 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
+@@ -3484,6 +3816,45 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
                  (int)((mirrors_ok + 1) * g_memory_size / (1024 * 1024)));
      }
  
@@ -14390,7 +14630,7 @@ index b723a92..be01894 100644
      /* Guest address space above the mirrors, for titles that ask for a specific
       * high address. RECOMP_EXT_VMA; a no-op without it. Straight after the
       * mirrors, while a fixed host address is still likely to be free. */
-@@ -3669,6 +3846,11 @@ void xbox_MemoryLayoutShutdown(void)
+@@ -3669,6 +4040,11 @@ void xbox_MemoryLayoutShutdown(void)
       * tiled alias, and every one of those comes back as "failed" while init
       * still returns TRUE because they are best-effort. The result is a layout
       * that looks initialised and has no device apertures at all. */
@@ -14402,7 +14642,7 @@ index b723a92..be01894 100644
      if (g_tiled_view) {
          UnmapViewOfFile(g_tiled_view);
          g_tiled_view = NULL;
-@@ -4118,44 +4300,134 @@ static void contig_take(uint32_t first, uint32_t n)
+@@ -4118,44 +4494,134 @@ static void contig_take(uint32_t first, uint32_t n)
          g_contig_first_free++;
  }
  
@@ -14422,15 +14662,6 @@ index b723a92..be01894 100644
 +}
 +
 +/* Freed contiguous memory waits for the GPU.
-+ *
-+ * The pushbuffer runs on the poll thread, behind the title by up to a frame
-+ * (the flip pacing sleeps there). A title that draws a texture, frees it and
-+ * loads the next one into the same pages before the GPU got to the draw has
-+ * the draw sample the next texture's bytes. On hardware the GPU keeps up and
-+ * D3D blocks on busy resources; here it did not. Deathrow's Tonight's Game
-+ * screen drew its 512x512 backdrop and its 256x256 panel from the pages its
-+ * 512x128 ad had just been loaded into -- three textures, one physical page,
-+ * one frame.
   *
 - * The first pass also keeps out of the loaded image's physical range. Here
 - * the window and the RAM the image sits in are separate storage, so a block
@@ -14442,6 +14673,18 @@ index b723a92..be01894 100644
 - * never enumerated. The console never has the overlap: its kernel keeps the
 - * image's pages out of the pool. The second pass allows them, because an
 - * image whose BSS runs past 48 MB would otherwise leave almost no window.
++ * The pushbuffer runs on the poll thread, behind the title by up to a frame
++ * (the flip pacing sleeps there). A title that draws a texture, frees it and
++ * loads the next one into the same pages before the GPU got to the draw has
++ * the draw sample the next texture's bytes. On hardware the GPU keeps up and
++ * D3D blocks on busy resources; here it did not. Deathrow's Tonight's Game
++ * screen drew its 512x512 backdrop and its 256x256 panel from the pages its
++ * 512x128 ad had just been loaded into -- three textures, one physical page,
++ * one frame.
+  *
+- * Opt-in (RECOMP_CONTIG_AVOID_IMAGE=1): it moves every block above the
+- * image, and game glue names some of them by address (a DSP doorbell, say). */
+-static int contig_avoid_image(void)
 + * So a freed block keeps its pages until the poll thread has executed a
 + * pushbuffer segment the title kicked off after the free. That kick covers
 + * every draw written before the free. Counting kicks: at the free the poll
@@ -14449,10 +14692,7 @@ index b723a92..be01894 100644
 + * been read before the free, and the one after may be the value that was
 + * already in the register then; the third is a PUT written after the free.
 + * So the block is released once g_pb_kicks_done reaches that count + 3.
-  *
-- * Opt-in (RECOMP_CONTIG_AVOID_IMAGE=1): it moves every block above the
-- * image, and game glue names some of them by address (a DSP doorbell, say). */
--static int contig_avoid_image(void)
++ *
 + * A held block is no longer a block (a second free of it is ignored) but its
 + * pages stay in use. An allocation that would fail releases every held block
 + * and tries again, so holding never turns into running out. Off with
@@ -14561,7 +14801,7 @@ index b723a92..be01894 100644
  
      if (alignment < CONTIG_PAGE) alignment = CONTIG_PAGE;
      if (alignment & (alignment - 1)) {            /* round up to a power of 2 */
-@@ -4173,32 +4445,40 @@ uint32_t xbox_ContiguousAllocEx(uint32_t size, uint32_t alignment,
+@@ -4173,32 +4639,40 @@ uint32_t xbox_ContiguousAllocEx(uint32_t size, uint32_t alignment,
      if (limit > CONTIG_USABLE) limit = CONTIG_USABLE;
  
      contig_lock();
@@ -14595,14 +14835,14 @@ index b723a92..be01894 100644
 +                && p + n > CONTIG_LOW_RESERVE_START) {
 +            p = (CONTIG_LOW_RESERVE_END + align_pages - 1) & ~(align_pages - 1);
 +            continue;
-+        }
+         }
 +        for (q = p; q < p + n && !g_contig_used[q]; q++)
 +            ;
 +        if (q == p + n) {
 +            contig_take(p, n);
 +            result = XBOX_CONTIG_BASE + p * CONTIG_PAGE;
 +            break;
-         }
++        }
 +        /* Skip the used run that stopped us, then realign. */
 +        while (q < limit && g_contig_used[q]) q++;
 +        p = (q + align_pages - 1) & ~(align_pages - 1);
@@ -14622,7 +14862,7 @@ index b723a92..be01894 100644
      } else {
          uint32_t best = 0, run = 0;
          for (q = 0; q < CONTIG_USABLE; q++) {
-@@ -4283,13 +4563,19 @@ int xbox_ContiguousFree(uint32_t va)
+@@ -4283,13 +4757,19 @@ int xbox_ContiguousFree(uint32_t va)
          }
          return 0;
      }
@@ -14647,7 +14887,7 @@ index b723a92..be01894 100644
      contig_unlock();
      return 1;
  }
-@@ -4342,85 +4628,52 @@ uint32_t xbox_ContiguousInUseBytes(void)
+@@ -4342,85 +4822,52 @@ uint32_t xbox_ContiguousInUseBytes(void)
      return g_contig_pages_in_use * CONTIG_PAGE;
  }
  
@@ -14768,7 +15008,7 @@ index b723a92..be01894 100644
  }
  
  
-@@ -4607,7 +4860,7 @@ void xbox_HeapFree(uint32_t xbox_va)
+@@ -4607,7 +5054,7 @@ void xbox_HeapFree(uint32_t xbox_va)
           * over the empty slots (size 0) earlier merges leave behind; without
           * that, one merge stops every later one dead. */
          {
@@ -14777,7 +15017,7 @@ index b723a92..be01894 100644
              if (xbox_HeapReclaimEnabled()) {
                  while (n < g_heap_block_count && g_heap_blocks[n].size == 0) n++;
                  while (p >= 0 && g_heap_blocks[p].size == 0) p--;
-@@ -4623,12 +4876,7 @@ void xbox_HeapFree(uint32_t xbox_va)
+@@ -4623,12 +5070,7 @@ void xbox_HeapFree(uint32_t xbox_va)
                  g_heap_blocks[p].size += g_heap_blocks[i].size;
                  g_heap_blocks[i].size = 0;
                  g_heap_blocks[i].addr = 0;

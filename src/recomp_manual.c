@@ -213,7 +213,10 @@ void recomp_unimpl(const char *text, uint32_t va)
 
 #include <windows.h>
 
-/* Every round of a spin-wait loop (lift.sh --spin-wait). Bring-up only: logs
+int xbox_Ac97CompleteReset(void);   /* xboxrecomp kernel */
+
+/* Every round of a spin-wait loop (lift.sh --spin-wait). Finishes DirectSound's
+ * AC97 channel reset; otherwise logs
  * which loop is waiting and the registers it waits with, at rounds 1000,
  * 100000 and every 10 million after, so a stall names its loop. D3D's fence
  * fields are device+0x30 (the counter) and the word at *(device+0x34). */
@@ -228,6 +231,20 @@ static void tl_spin_wait_hook(uint32_t va)
         n = 0;
     }
     n++;
+    /* DirectSound's AC97 channel reset (sub_0022A6C2) writes RR (bit 1) to a
+     * channel's control byte, reads it back once into cl and loops on cl
+     * without reading again: on the console the controller has finished the
+     * reset by then. The runtime clears RR from a write trap that opens the
+     * page for one instruction, and a write that lands while another thread
+     * has it open is cleared late or not at all. So each round finishes the
+     * reset if it is still pending and reads the register again. */
+    if (va == 0x0022A6FAu && g_eax < 0x80u) {
+        if ((MEM8(0xFEC0010Bu + g_eax) & 2u) && n > 1 && xbox_Ac97CompleteReset())
+            fprintf(stderr, "[ac97] finished a missed channel reset (channel %02X, round %llu)\n",
+                    g_eax, (unsigned long long)n);
+        SET_LO8(g_ecx, MEM8(0xFEC0010Bu + g_eax) & 2u);
+        return;
+    }
     if (n != 1000 && n != 100000 && n % 10000000 != 0)
         return;
     dev = MEM32(0x0021AFE0u);

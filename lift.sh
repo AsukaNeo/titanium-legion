@@ -8,8 +8,9 @@ XBE="$ROOT/game/default.xbe"
 # holds DSP code.
 SECTIONS=D3D,XGRPH,DSOUND,XPP,BINK,BINK32,BINK32A,BINK16,BINK4444,BINK5551,BINKYUY2,BINK16MX,BINK16X2,BINK16M,BINK32MX,BINK32X2,BINK32M
 # Loops that wait on hardware: their back edges yield (RECOMP_SPIN_WAIT) and
-# call tl_spin_wait_hook (recomp_manual.c). None known yet.
-SPIN=""
+# call tl_spin_wait_hook (recomp_manual.c). 0x0022A6FA is DirectSound's AC97
+# channel reset.
+SPIN="--spin-wait 0x0022A6FA"
 cd "$ROOT/../xboxrecomp"
 AJ=tools/disasm/output/default_analysis.json
 mkdir -p tools/disasm/output
