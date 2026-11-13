@@ -11,7 +11,7 @@ set(CMAKE_C_STANDARD_REQUIRED ON)
 add_compile_definitions(WIN32_LEAN_AND_MEAN NOMINMAX)
 
 set(XBOXRECOMP_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../xboxrecomp" CACHE PATH
-    "Path to the xboxrecomp toolkit (v0.16.0 with Aggro Royale's patch applied)")
+    "Path to the xboxrecomp toolkit (v0.17.0 with its patches/ applied)")
 add_subdirectory(${XBOXRECOMP_DIR} ${CMAKE_BINARY_DIR}/xboxrecomp)
 
 # CONFIGURE_DEPENDS so a re-lift that adds or removes a file is picked up
@@ -33,6 +33,9 @@ target_include_directories(${PROJECT_NAME} PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src
     ${CMAKE_CURRENT_SOURCE_DIR}/src/recomp
     ${XBOXRECOMP_DIR}/include
+    # recomp_types.h, which the lifted code includes: a fresh lift
+    # writes none, so a build from build.bat takes the toolkit's.
+    ${XBOXRECOMP_DIR}/templates/runtime
 )
 target_link_libraries(${PROJECT_NAME} PRIVATE
     xboxrecomp

@@ -257,6 +257,52 @@ static void tl_spin_wait_hook(uint32_t va)
     fflush(stderr);
 }
 
+/* The dialogue boxes and the continue menu's question. sub_0004F500 makes a
+ * 1024x1024 surface (MEM32(0x4CA120)) the render target, clears it, and has
+ * XFONT draw each line of text into it with the CPU: XFONT locks the surface
+ * and writes its pixels through the tiled alias, 0xF0000000 | physical, the
+ * same bytes as the contiguous address the GPU reads. The clear made the
+ * surface a D3D11 render target, held as GPU-only content newer than guest
+ * memory: the back end never reloaded it after the CPU's text and published
+ * its clear over it, so the boxes came up empty. Publishing from here, on the
+ * game's thread, removed the D3D11 device.
+ *
+ * So the pass's clear is done here, on the guest memory, and the GPU never
+ * owns the surface: it samples it as an ordinary texture, text and all. */
+static int s_text_pass;             /* inside sub_0004F500 */
+
+extern void sub_0004F500_gen(void);
+void sub_0004F500(void)
+{
+    s_text_pass = 1;
+    sub_0004F500_gen();
+    s_text_pass = 0;
+}
+
+/* D3DDevice_Clear (count, rects, flags, colour, z, stencil; ret 24) of the
+ * text surface: fill its memory with the colour instead. Only the whole
+ * surface's colour clear, which is what the pass asks for. */
+static int tl_text_clear(void)
+{
+    uint32_t count = MEM32(g_esp + 4), flags = MEM32(g_esp + 12), colour = MEM32(g_esp + 16);
+    uint32_t surface = MEM32(0x4CA120), data, size, pitch, rows, x, y;
+    uint8_t *at;
+
+    if (!s_text_pass || count != 0 || (flags & ~0xF0u) || !surface)
+        return 0;
+    data = MEM32(surface + 4);
+    size = MEM32(surface + 0x10);
+    if (!data || !size || (MEM32(surface + 0xC) & 0xFF00u) != 0x1200u)   /* linear A8R8G8B8 */
+        return 0;
+    pitch = (((size >> 24) & 0xFFu) + 1u) * 64u;
+    rows = ((size >> 12) & 0xFFFu) + 1u;
+    at = (uint8_t *)g_xbox_mem_offset + (data | 0x80000000u);
+    for (y = 0; y < rows; y++)
+        for (x = 0; x < ((size & 0xFFFu) + 1u); x++)
+            ((uint32_t *)(at + (size_t)y * pitch))[x] = colour;
+    return 1;
+}
+
 /* [esp] Stack balance probes. The main thread's esp crept upward until its
  * pushes landed on the TLS block above the stack (a mission crashed in the
  * CRT's rand() after ~25 minutes): something returns with esp higher than
@@ -800,6 +846,10 @@ void sub_0020E6C0(void)
 {
     static int32_t first; static int seen, told;
     uint32_t e = g_esp;
+    if (tl_text_clear()) {
+        g_esp += 28;                /* ret 24 */
+        return;
+    }
     sub_0020E6C0_gen();
     esp_probe("sub_0020E6C0", e, g_esp, &first, &seen, &told);
 }

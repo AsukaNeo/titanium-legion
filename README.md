@@ -45,9 +45,6 @@ repository.
   the start-up, walking and aiming. The classic layout, and most of the keyboard
   panel, have only been driven by script.
 - Known problems:
-  - The second start-up in one run can get stuck at the Start step. Closing the
-    game and loading your pilot again gets you back in.
-  - The continue menu doesn't draw correctly.
   - The frame rate can drop to the low 20s.
   - With all 8 pilot slots full, or a blank pilot name, the screen dims and
     nothing says why.
@@ -208,16 +205,19 @@ held; a hold over a second is a latch and doesn't hold up the next line).
 ## Building
 
 The toolkit sits next to this folder in `../xboxrecomp`: upstream
-[xboxrecomp](https://github.com/sp00nznet/xboxrecomp) v0.16.0 with
+[xboxrecomp](https://github.com/sp00nznet/xboxrecomp) v0.17.0 with
 `patches/xboxrecomp-local.patch` applied. The patch is Aggro Royale's, plus
 the Steel Battalion controller in `src/usb/usb_gamepad.c` (and a guard in
 `ohci.c` so its lamp report isn't taken for rumble), cooperative thread
 suspend, FATX overwrite semantics, the infinite-w clamp for the Bink movies,
 16-bit colour targets, float depth, depth-only passes and the shadow compare
-on the GPU, and the neighbouring-texture case in `nv2a_gpu_d3d11.cpp`.
+on the GPU, and the neighbouring-texture case in `nv2a_gpu_d3d11.cpp`. Two
+fixes from other ports' toolkits too: a thread created suspended waits for
+`NtResumeThread`, and the critical-section shadow table frees idle slots when it
+fills (Takedawn's, MIT) instead of letting every later lock go unlocked.
 
 ```bash
-git clone -b v0.16.0 https://github.com/sp00nznet/xboxrecomp ../xboxrecomp
+git clone -b v0.17.0 https://github.com/sp00nznet/xboxrecomp ../xboxrecomp
 ```
 
 ```bash
@@ -276,6 +276,20 @@ they land in `screenshots/`.
   texture that only runs into a target's first rows through. Whether the
   two land next to each other depends on the heap, so it came and went
   between runs.
+- The dialogue boxes, the continue menu's question and the menus' help line
+  are XFONT text. `sub_0004F500` makes a 1024x1024 surface (`*0x4CA120`) the
+  render target, clears it, and XFONT's TextOut (`sub_00195455`) draws each
+  line into it with the CPU, through the tiled alias (`0xF0000000 |
+  physical`, the same bytes as the contiguous address). The GPU clear made the
+  surface a D3D11 target, newer than guest memory, so the text was never
+  reloaded and the boxes came up empty. `recomp_manual.c` now does that one
+  clear in guest memory instead, and the GPU samples the surface as a texture.
+  Publishing the surface from the game's thread instead removed the D3D11
+  device: the back end's calls belong to its own thread.
+- Each sortie's start-up begins with the gear in neutral and the switches off,
+  and only lamps past the first four (or two at once) count as the systems
+  booting: an eject press lit lamp 0 at the checklist, and the prompt went
+  away with the checklist still up.
 
 ## Credits
 

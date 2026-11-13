@@ -7,7 +7,7 @@
 Release builds can only be made on a machine with the game: the code inside
 titanium_legion.exe is lifted from the player's own default.xbe (src/recomp/gen,
 never committed), so no CI can build it. Build from clean worktrees of the
-tag (this folder and ../xboxrecomp at v0.16.0 with patches/ applied), with
+tag (this folder and ../xboxrecomp at v0.17.0 with patches/ applied), with
 src/recomp/gen copied in. This script:
 
   1. configures build-release/ with -DTL_RELEASE=ON (no search of this

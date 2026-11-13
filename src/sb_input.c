@@ -440,8 +440,13 @@ static void guide_update(DWORD now)
 
     switch (s_stage) {
     case S_OUTSIDE:
-        if (*(const uint32_t *)(guest() + G_MODE) == 0 && asking == 1 && only == 1)
+        if (*(const uint32_t *)(guest() + G_MODE) == 0 && asking == 1 && only == 1) {
+            /* A new sortie starts in a cold cockpit, as the first one of a
+             * run does: not with the last one's gear and switches. */
             s_stage = S_HATCH;
+            s_gear = 0;
+            memset(s_toggle, 0, sizeof s_toggle);
+        }
         break;
     case S_HATCH:
         if (asking == 1 && only == 2)
@@ -454,7 +459,10 @@ static void guide_update(DWORD now)
         }
         break;
     case S_SWITCHES:
-        if (asking)                     /* the lamps start to run */
+        /* The lamps start to run across the panel. One of the first four
+         * alone is something else: eject lit lamp 0 here, and the guide
+         * stopped prompting with the checklist still up. */
+        if (asking > 1 || (asking && only > 3))
             s_stage = S_BOOTING;
         break;
     case S_BOOTING:

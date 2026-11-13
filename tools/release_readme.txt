@@ -41,9 +41,6 @@ EASY PILOT (on by default)
   Hold Tab or press RB+Back for a card of every control.
 
 KNOWN PROBLEMS
-  - The second start-up in one run can get stuck at the Start step. Close the
-    game and load your pilot again.
-  - The continue menu doesn't draw correctly.
   - The frame rate can drop to the low 20s.
   - With all 8 pilot slots full, or a blank pilot name, the screen dims and
     nothing says why.
