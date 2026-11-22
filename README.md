@@ -205,7 +205,7 @@ held; a hold over a second is a latch and doesn't hold up the next line).
 ## Building
 
 The toolkit sits next to this folder in `../xboxrecomp`: upstream
-[xboxrecomp](https://github.com/sp00nznet/xboxrecomp) v0.17.0 with
+[xboxrecomp](https://github.com/sp00nznet/xboxrecomp) v0.18.0 with
 `patches/xboxrecomp-local.patch` applied. The patch is Aggro Royale's, plus
 the Steel Battalion controller in `src/usb/usb_gamepad.c` (and a guard in
 `ohci.c` so its lamp report isn't taken for rumble), cooperative thread
@@ -217,7 +217,7 @@ fixes from other ports' toolkits too: a thread created suspended waits for
 fills (Takedawn's, MIT) instead of letting every later lock go unlocked.
 
 ```bash
-git clone -b v0.17.0 https://github.com/sp00nznet/xboxrecomp ../xboxrecomp
+git clone -b v0.18.0 https://github.com/sp00nznet/xboxrecomp ../xboxrecomp
 ```
 
 ```bash
