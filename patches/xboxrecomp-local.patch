@@ -22732,10 +22732,39 @@ index a5b912c..303da19 100644
  /* Rows per displayed row: 2 for a 2x2 anti-aliased surface, else 1. */
  void xbox_FramebufferWindowSetAA(uint32_t sy);
 diff --git a/templates/runtime/recomp_types.h b/templates/runtime/recomp_types.h
-index d3433f0..10f3e60 100644
+index d3433f0..d908bf1 100644
 --- a/templates/runtime/recomp_types.h
 +++ b/templates/runtime/recomp_types.h
-@@ -317,12 +317,18 @@ extern RECOMP_TLS uint32_t g_eflags; /* EFLAGS image: pushfd, popfd, calls */
+@@ -247,7 +247,8 @@ extern RECOMP_TLS uint32_t g_seh_ebp;
+  * for a buffer that has no native counterpart, leaving the caller to fall back
+  * to the guest's own longjmp.
+  */
+-/* Atomic read-modify-write, for the lock-prefixed instructions.
++/* Atomic read-modify-write, for the lock-prefixed instructions and for
++ * xchg with a memory operand, which the CPU locks without a prefix.
+  *
+  * "lock xadd" and "lock cmpxchg" are what InterlockedIncrement and
+  * InterlockedCompareExchange compile to, so they carry a title's reference
+@@ -272,10 +273,18 @@ extern RECOMP_TLS uint32_t g_seh_ebp;
+ #define RECOMP_ATOMIC_ADD32(p, v)     ((uint32_t)_InterlockedExchangeAdd((volatile long *)(p), (long)(v)))
+ #define RECOMP_ATOMIC_CAS32(p, cmp, val)     ((uint32_t)_InterlockedCompareExchange((volatile long *)(p),                                            (long)(val), (long)(cmp)))
+ #define RECOMP_ATOMIC_CAS64(p, cmp, val)     ((uint64_t)_InterlockedCompareExchange64((volatile __int64 *)(p),                                            (__int64)(val), (__int64)(cmp)))
++#define RECOMP_ATOMIC_XCHG32(p, v)    ((uint32_t)_InterlockedExchange((volatile long *)(p), (long)(v)))
++#define RECOMP_ATOMIC_XCHG16(p, v)    ((uint16_t)_InterlockedExchange16((volatile short *)(p), (short)(v)))
++#define RECOMP_ATOMIC_XCHG8(p, v)     ((uint8_t)_InterlockedExchange8((volatile char *)(p), (char)(v)))
+ #else
+ #define RECOMP_ATOMIC_ADD32(p, v)     ((uint32_t)__sync_fetch_and_add((volatile uint32_t *)(p), (uint32_t)(v)))
+ #define RECOMP_ATOMIC_CAS32(p, cmp, val)     ((uint32_t)__sync_val_compare_and_swap((volatile uint32_t *)(p),                                            (uint32_t)(cmp), (uint32_t)(val)))
+ #define RECOMP_ATOMIC_CAS64(p, cmp, val)     ((uint64_t)__sync_val_compare_and_swap((volatile uint64_t *)(p),                                            (uint64_t)(cmp), (uint64_t)(val)))
++/* __atomic_exchange_n, not __sync_lock_test_and_set: the latter is only an
++ * acquire barrier, and some targets may store nothing but 1 through it. */
++#define RECOMP_ATOMIC_XCHG32(p, v)    ((uint32_t)__atomic_exchange_n((volatile uint32_t *)(p), (uint32_t)(v), __ATOMIC_SEQ_CST))
++#define RECOMP_ATOMIC_XCHG16(p, v)    ((uint16_t)__atomic_exchange_n((volatile uint16_t *)(p), (uint16_t)(v), __ATOMIC_SEQ_CST))
++#define RECOMP_ATOMIC_XCHG8(p, v)     ((uint8_t)__atomic_exchange_n((volatile uint8_t *)(p), (uint8_t)(v), __ATOMIC_SEQ_CST))
+ #endif
+ 
+ #include <setjmp.h>
+@@ -317,12 +326,18 @@ extern RECOMP_TLS uint32_t g_eflags; /* EFLAGS image: pushfd, popfd, calls */
   * touches it), so a pushfd after them reports the IF of the last popfd image:
   * set, unless the guest popped it clear. */
  #define RECOMP_EFL_WRITABLE 0x00247FD5u
@@ -22755,7 +22784,7 @@ index d3433f0..10f3e60 100644
  }
  
  /* cpuid: out[0..3] = eax, ebx, ecx, edx for leaf `leaf` (subleaf unused).
-@@ -1590,6 +1596,14 @@ void xbox_GuestCpuPreempt(uint32_t va);
+@@ -1590,6 +1605,14 @@ void xbox_GuestCpuPreempt(uint32_t va);
      do { if (RECOMP_LOAD_RELAXED32(&g_xbox_guest_cpu_preempt)) \
               xbox_GuestCpuPreempt(va); } while (0)
  
@@ -22770,6 +22799,154 @@ index d3433f0..10f3e60 100644
  /**
   * RECOMP_ICALL - Indirect call through the dispatch table.
   *
+diff --git a/tests/atomic_xchg/CMakeLists.txt b/tests/atomic_xchg/CMakeLists.txt
+new file mode 100644
+index 0000000..2fb7e3d
+--- /dev/null
++++ b/tests/atomic_xchg/CMakeLists.txt
+@@ -0,0 +1,16 @@
++cmake_minimum_required(VERSION 3.20)
++project(atomic_xchg_test C)
++# Header-only: the RECOMP_ATOMIC_XCHG* macros from recomp_types.h, raced on
++# two real host threads. No runtime build needed.
++set(CMAKE_C_STANDARD 11)
++add_executable(atomic_xchg_test test_main.c)
++if(NOT WIN32)
++    find_package(Threads REQUIRED)
++    target_link_libraries(atomic_xchg_test PRIVATE Threads::Threads)
++endif()
++enable_testing()
++add_test(NAME atomic_xchg_test COMMAND atomic_xchg_test)
++# A non-atomic exchange does not only miscount: an unlock lost between the
++# other thread's load and store leaves the word at 1, and both threads spin
++# forever. The timeout turns that into a failure.
++set_tests_properties(atomic_xchg_test PROPERTIES TIMEOUT 60)
+diff --git a/tests/atomic_xchg/test_main.c b/tests/atomic_xchg/test_main.c
+new file mode 100644
+index 0000000..3903693
+--- /dev/null
++++ b/tests/atomic_xchg/test_main.c
+@@ -0,0 +1,120 @@
++/* RECOMP_ATOMIC_XCHG{8,16,32} as the lifter uses them for `xchg [mem], reg`:
++ * a test-and-set spin lock, taken by two host threads at once.
++ *
++ * x86 locks xchg with a memory operand whether or not it has a prefix, so a
++ * guest try-lock built on it (CRI's ADX library takes one this way) is only a
++ * lock if the lifted exchange is atomic on the host. Lifted as a load then a
++ * store, both threads can read the word free and both take it, and the
++ * counter the lock guards loses increments. The counter here is updated with
++ * a plain volatile read and write, so only the lock keeps it whole.
++ *
++ * The lock word sits in a fake guest memory block reached through XBOX_PTR,
++ * the same way generated code reaches it.
++ */
++#include <stdio.h>
++#include <stdint.h>
++#include <stddef.h>
++
++#define RECOMP_GENERATED_CODE 1
++#include "../../templates/runtime/recomp_types.h"
++
++#if defined(_WIN32)
++#include <windows.h>
++#else
++#include <pthread.h>
++#endif
++
++ptrdiff_t g_xbox_mem_offset;
++
++#define ITERS 200000u
++#define LOCK_VA 0x2A1D30u   /* where BLiNX 2's CRI try-lock word lives */
++
++/* Aligned so the lock word never straddles a 16-byte granule: arm64
++ * atomics on a split word fault or lose atomicity. */
++static _Alignas(16) uint8_t guest_mem[0x10];
++static volatile uint32_t counter;
++static int width;           /* 8, 16 or 32: which macro the threads use */
++
++static uint32_t xchg(uint32_t va, uint32_t v)
++{
++    switch (width) {
++    case 8:  return RECOMP_ATOMIC_XCHG8(XBOX_PTR(va), v);
++    case 16: return RECOMP_ATOMIC_XCHG16(XBOX_PTR(va), v);
++    default: return RECOMP_ATOMIC_XCHG32(XBOX_PTR(va), v);
++    }
++}
++
++static void worker(void)
++{
++    uint32_t i;
++    for (i = 0; i < ITERS; i++) {
++        while (xchg(LOCK_VA, 1) != 0)
++            ;
++        counter = counter + 1;
++        xchg(LOCK_VA, 0);       /* release, as the guest's unlock does */
++    }
++}
++
++#if defined(_WIN32)
++static DWORD WINAPI thread_main(LPVOID arg) { (void)arg; worker(); return 0; }
++#else
++static void *thread_main(void *arg) { (void)arg; worker(); return NULL; }
++#endif
++
++static int race(int w)
++{
++    width = w;
++    counter = 0;
++    MEM32(LOCK_VA) = 0;
++#if defined(_WIN32)
++    HANDLE t[2];
++    int k;
++    for (k = 0; k < 2; k++)
++        t[k] = CreateThread(NULL, 0, thread_main, NULL, 0, NULL);
++    WaitForMultipleObjects(2, t, TRUE, INFINITE);
++    for (k = 0; k < 2; k++)
++        CloseHandle(t[k]);
++#else
++    pthread_t t[2];
++    int k;
++    for (k = 0; k < 2; k++)
++        pthread_create(&t[k], NULL, thread_main, NULL);
++    for (k = 0; k < 2; k++)
++        pthread_join(t[k], NULL);
++#endif
++    if (counter != 2 * ITERS) {
++        printf("FAIL xchg%d: counter %u, want %u (the lock let both in)\n",
++               w, (unsigned)counter, 2 * ITERS);
++        return 1;
++    }
++    printf("ok   xchg%d: counter %u\n", w, (unsigned)counter);
++    return 0;
++}
++
++/* The exchange itself: the old value back, the new one stored, and only
++ * the operand's own bytes touched. */
++static int semantics(void)
++{
++    int bad = 0;
++    uint32_t base = 0x1000;
++    g_xbox_mem_offset = (ptrdiff_t)((uintptr_t)guest_mem - base);
++    MEM32(base) = 0x11223344u;
++    MEM32(base + 4) = 0xA5A5A5A5u;
++    bad |= RECOMP_ATOMIC_XCHG32(XBOX_PTR(base), 0xDEADBEEFu) != 0x11223344u;
++    bad |= MEM32(base) != 0xDEADBEEFu;
++    bad |= RECOMP_ATOMIC_XCHG16(XBOX_PTR(base + 4), 0x1234u) != 0xA5A5u;
++    bad |= RECOMP_ATOMIC_XCHG8(XBOX_PTR(base + 6), 0x56u) != 0xA5u;
++    bad |= MEM32(base + 4) != 0xA5561234u;
++    printf("%s exchange semantics\n", bad ? "FAIL" : "ok  ");
++    return bad;
++}
++
++int main(void)
++{
++    int fails = semantics();
++    g_xbox_mem_offset = (ptrdiff_t)((uintptr_t)guest_mem - LOCK_VA);
++    fails += race(32);
++    fails += race(16);
++    fails += race(8);
++    return fails ? 1 : 0;
++}
 diff --git a/tools/disasm/disasm.py b/tools/disasm/disasm.py
 index 21805df..3b2460e 100644
 --- a/tools/disasm/disasm.py
@@ -22833,10 +23010,352 @@ index d6b85e0..195ffd2 100644
      )
  
 diff --git a/tools/recomp/lifter.py b/tools/recomp/lifter.py
-index 02387bf..276c0e1 100644
+index 02387bf..f23e74f 100644
 --- a/tools/recomp/lifter.py
 +++ b/tools/recomp/lifter.py
-@@ -2426,6 +2426,10 @@ class Lifter:
+@@ -423,10 +423,12 @@ CF_TRACKED = frozenset({
+ # separately and _function_needs_cf treats them as CF producers.
+ BT_MODIFY = frozenset({"bts", "btr", "btc"})
+ 
+-# Arithmetic that writes its destination and leaves ZF as (destination == 0).
+-# A join can unify two different setters from this set when they share a
+-# destination register, because a je or jne then means the same thing on both
+-# edges. cmp and test are deliberately absent: they write no destination.
++# Arithmetic that writes its destination and leaves ZF as (destination == 0),
++# and publishes that result into _fa. A join can unify two different setters
++# from this set when they share a destination register (a narrower rule than
++# _fa needs, kept to limit the change), because a je or jne then means the
++# same thing on both edges; the consumer reads _fa, not the destination.
++# cmp and test are deliberately absent: they write no destination.
+ ZF_FROM_DEST = frozenset({
+     "sub", "add", "and", "or", "xor", "inc", "dec", "neg",
+     "adc", "sbb", "shl", "shr", "sar",
+@@ -574,12 +576,20 @@ def _make_condition(jcc, flag_setter, flag_ops):
+     # Only ZF is answerable from it. dec does not write CF, so a jb after the
+     # same join would be reading a flag one predecessor never set; returning
+     # None there leaves the existing fallback in place.
++    #
++    # The answer is read from _fa, not the destination. Every setter in
++    # ZF_FROM_DEST publishes its result there, masked to its width, next to
++    # the write; the destination itself can be rewritten between the join
++    # and the jcc. BLiNX 1's Round 1 boss, the Dust Keeper, picks its hop
++    # direction at 0x3B590 with rand() % 2 (and eax, 0x80000001; jns; dec;
++    # or; inc), then loads its flags word into eax before the je: reading eax
++    # made the je ask about the flags word, never zero, so the boss hopped
++    # the same way every time.
+     if flag_setter == "__zf_from_dest" and flag_ops:
+-        dest = _fmt_operand_read(flag_ops[0])
+         if jcc in ("je", "jz"):
+-            return f"({dest} == 0)", desc
++            return "(_fa == 0)", desc
+         if jcc in ("jne", "jnz"):
+-            return f"({dest} != 0)", desc
++            return "(_fa != 0)", desc
+         return None
+ 
+     # After stc/clc/cmc, CF is _cf (the lift writes it) and nothing else is
+@@ -1586,7 +1596,7 @@ class Lifter:
+             return self._lift_movsx(insn, ops)
+         if m == "lea":
+             return self._lift_lea(insn, ops)
+-        if m == "xchg":
++        if m in ("xchg", "lock xchg"):
+             return self._lift_xchg(insn, ops)
+ 
+         # ── Stack ──
+@@ -2169,6 +2179,10 @@ class Lifter:
+     def _lift_xchg(self, insn, ops):
+         if len(ops) < 2:
+             return [f"/* xchg: bad operands */"]
++        mem_i = next((i for i in (0, 1) if ops[i].type == "mem"), None)
++        if (mem_i is not None and ops[1 - mem_i].type == "reg"
++                and (_operand_width(ops[mem_i]) or 4) in (1, 2, 4)):
++            return self._lift_xchg_mem(insn, ops[mem_i], ops[1 - mem_i])
+         a = _fmt_operand_read(ops[0])
+         b = _fmt_operand_read(ops[1])
+         return [
+@@ -2177,6 +2191,53 @@ class Lifter:
+             _fmt_operand_write(ops[1], "_tmp") + " }",
+         ]
+ 
++    def _lift_xchg_mem(self, insn, mem, reg):
++        """xchg with a memory operand is locked whether or not it says so.
++
++        The CPU asserts LOCK for it implicitly, which is why it is the x86
++        test-and-set: CRI's ADX try-lock (BLiNX 2's sub_002A1720) takes its
++        lock with `xchg [mem], reg` and no prefix. Lifted as a load then a
++        store, two host threads could both read the lock free and both take
++        it; RECOMP_GUEST_LOCK hid that by running one guest thread at a time.
++
++        Below 0xFD000000 it goes through RECOMP_ATOMIC_XCHG*. The hardware
++        windows above stay a plain load and store, which is what the MMIO
++        fault decoders understand: a host atomic there (lock xchg, SWPAL,
++        an LDAXR/STLXR loop) is an instruction they do not decode, and the
++        same split already keeps rep movs/stos off those pages. A device
++        register exchanged from two threads at once is not a thing the XDK
++        does, so nothing is lost there. A constant address picks its arm
++        here, which keeps a constant APU access on the fault path verbatim.
++        """
++        width = _operand_width(mem) or 4
++        bits = width * 8
++        ctype = f"uint{bits}_t"
++        acc = _mem_accessor(width)
++        val = _fmt_operand_read(reg)
++        limit = 0xFD000000 - width
++        atomic = (f"_xv = ({ctype})RECOMP_ATOMIC_XCHG{bits}("
++                  f"XBOX_PTR(_xa), _xv);")
++        plain = f"{{ {ctype} _xo = {acc}(_xa); {acc}(_xa) = _xv; _xv = _xo; }}"
++        const = None
++        if (not mem.mem_base and not mem.mem_index
++                and getattr(mem, "mem_seg", None) != "fs"):
++            const = mem.mem_disp & 0xFFFFFFFF
++        if const is not None:
++            addr = _fmt_imm(const)
++            if const <= limit:
++                body = [f"  {{ uint32_t _xa = {addr};",
++                        f"    {atomic} }}"]
++            else:
++                body = [f"  {{ {ctype} _xo = {acc}({addr});"
++                        f" {acc}({addr}) = _xv; _xv = _xo; }}"]
++        else:
++            body = [f"  {{ uint32_t _xa = {_fmt_mem(mem)};",
++                    f"    if (_xa <= 0x{limit:08X}u) {atomic}",
++                    f"    else {plain} }}"]
++        return [f"{{ {ctype} _xv = ({ctype})({val});",
++                *body,
++                "  " + _fmt_set_reg(reg.reg, "_xv") + f" }} /* {insn.mnemonic} */"]
++
+     # ── Stack ──
+ 
+     def _lift_push(self, insn, ops):
+@@ -2216,7 +2277,7 @@ class Lifter:
+ 
+     # ── ALU binary operations ──
+ 
+-    def _result_snapshot(self, ops, m, src_too=False):
++    def _result_snapshot(self, ops, m, src_too=False, value=None):
+         """Publish a result-setter's flags where they are computed.
+ 
+         The consuming jcc can be several instructions -- or several basic
+@@ -2232,20 +2293,43 @@ class Lifter:
+         src_too captures the SOURCE into _fb instead, for add and sub, whose
+         carry and ordered conditions recover the original destination from
+         result and source. The caller emits it BEFORE the write.
++
++        value, when given, is the C expression to publish in place of a read
++        of the operand: the local a memory read-modify-write loaded its
++        operand or computed its result into (see _rmw_block).
+         """
+         size = _operand_width(ops[0])
+         if size not in self._SNAP_MASK:
+             size = 4
+         mask, sx = self._SNAP_MASK[size], self._SNAP_SX[size]
+         if src_too:
+-            src = _fmt_operand_read(ops[1])
++            src = value or _fmt_operand_read(ops[1])
+             return (f"_fb = (uint32_t)({src}) & {mask};"
+                     f" _fbs = (int32_t){sx}(_fb);"
+                     f" /* {m} source, before the write */")
+-        dst = _fmt_operand_read(ops[0])
++        dst = value or _fmt_operand_read(ops[0])
+         return (f"_fa = (uint32_t)({dst}) & {mask};"
+                 f" _fas = (int32_t){sx}(_fa); /* {m} result */")
+ 
++    @staticmethod
++    def _rmw_block(decls, body):
++        """Wrap a memory read-modify-write in a block holding its locals.
++
++        A guest memory operand is a volatile access, so every textual read of
++        it is a separate load. The RMW lifts used to read the destination for
++        the carry, again for the new value and a third time, after the
++        store, for the flag snapshot. Each load is one more chance for another
++        guest thread or a trapped hardware register to hand back a different
++        value than the one the instruction worked on, and the flags then
++        describe a result that was never written. x86 reads the operand once,
++        so these lifts load it into a local once and take the carry, the
++        stored value and the snapshot from the locals (the xadd lowering's
++        rule). This does not make the RMW atomic: the load and the store are
++        still separate, as they always were here.
++        """
++        return ([f"{{ {decls}"] + [f"  {line}" for line in body[:-1]]
++                + [f"  {body[-1]} }}"])
++
+     def _lift_alu_binop(self, insn, ops, m):
+         if len(ops) < 2:
+             return [f"/* {m}: bad operands */"]
+@@ -2258,10 +2342,24 @@ class Lifter:
+             out.append(_fmt_operand_write(ops[0], "0") + " /* xor self */")
+             out.append(self._result_snapshot(ops, m))
+             return out
++        # A memory operand, destination or source, is read once into a local
++        # (_rmw_block says why); register-only forms keep the plain statements.
++        decls = []
++        if ops[0].type == "mem":
++            decls.append(f"_d = {dst}")
++            dst = "_d"
++        src_value = None
++        if ops[1].type == "mem":
++            decls.append(f"_s = {src}")
++            src = src_value = "_s"
+         expr = f"{dst} {c_op} {src}"
++        result = None
++        if ops[0].type == "mem":
++            decls.append(f"_r = {expr}")
++            expr = result = "_r"
+         out = []
+         if m in _RESULT_SRC_SETTERS:
+-            out.append(self._result_snapshot(ops, m, src_too=True))
++            out.append(self._result_snapshot(ops, m, src_too=True, value=src_value))
+         if self.needs_cf:
+             # CF must be computed from the pre-write operands.
+             if m == "add":
+@@ -2272,7 +2370,9 @@ class Lifter:
+             else:
+                 out.append("_cf = 0; /* logical op clears CF */")
+         out.append(_fmt_operand_write(ops[0], expr))
+-        out.append(self._result_snapshot(ops, m))
++        out.append(self._result_snapshot(ops, m, value=result))
++        if decls:
++            return self._rmw_block("uint32_t " + ", ".join(decls) + ";", out)
+         return out
+ 
+     def _lift_inc_dec(self, insn, ops, m):
+@@ -2281,10 +2381,16 @@ class Lifter:
+         val = _fmt_operand_read(ops[0])
+         delta = "1"
+         op_char = "+" if m == "inc" else "-"
++        decls = None
+         # For sub-registers (al, cl, etc.), use the SET macro instead of ++
+         if ops[0].type == "reg" and ops[0].reg in (
+                 "eax", "ebx", "ecx", "edx", "esi", "edi", "ebp", "esp"):
+             out = [f"{val}{'++' if m == 'inc' else '--'};"]
++        elif ops[0].type == "mem":
++            # Read once, snapshot the computed value (_rmw_block).
++            decls = f"uint32_t _r = {val} {op_char} {delta};"
++            out = [_fmt_operand_write(ops[0], "_r")]
++            val = "_r"
+         else:
+             out = [_fmt_operand_write(ops[0], f"{val} {op_char} {delta}")]
+         size = _operand_width(ops[0]) or 4
+@@ -2292,19 +2398,25 @@ class Lifter:
+         overflow_result = (1 << (size * 8 - 1)) - (m == "dec")
+         out += [f"_fa = (uint32_t)({val}) & {mask};",
+                 f"_fas = (int32_t){sx}(_fa); _fb = (_fa == 0x{overflow_result:X}u); /* {m} result/SF/OF; CF unchanged */"]
+-        return out
++        return self._rmw_block(decls, out) if decls else out
+ 
+     def _lift_neg(self, insn, ops, preserve_carry=False):
+         if len(ops) < 1:
+             return ["/* neg: no operand */"]
+         val = _fmt_operand_read(ops[0])
++        expr = f"(uint32_t)(0u - (uint32_t)({val}))"
++        decls = result = None
++        if ops[0].type == "mem":
++            # Read once, snapshot the computed value (_rmw_block).
++            decls = f"uint32_t _d = {val}, _r = (uint32_t)(0u - _d);"
++            val, expr, result = "_d", "_r", "_r"
+         out = []
+         if preserve_carry or self.needs_cf:
+             # neg sets CF iff the operand was non-zero (neg/sbb sign-extract).
+             out.append(f"_cf = (int)(({val}) != 0);")
+-        out.append(_fmt_operand_write(ops[0], f"(uint32_t)(0u - (uint32_t)({val}))"))
+-        out.append(self._result_snapshot(ops, "neg"))
+-        return out
++        out.append(_fmt_operand_write(ops[0], expr))
++        out.append(self._result_snapshot(ops, "neg", value=result))
++        return self._rmw_block(decls, out) if decls else out
+ 
+     def _lift_not(self, insn, ops):
+         if len(ops) < 1:
+@@ -2324,15 +2436,16 @@ class Lifter:
+                     + " /* sbb self (CF extend) */ _fb = 0;",
+                     self._result_snapshot(ops, "sbb")]
+         w = (_operand_width(ops[0]) or 4) * 8
++        load, dst, src, result = self._carry_rmw_load(ops, dst, src)
+         # OF goes to _fb, as inc/dec keep theirs: it needs the operands and
+         # the carry-in, which are gone once the result is written.
+-        return ["{ uint64_t _t = (uint64_t)(%s) - (uint64_t)(%s) - (uint64_t)_cf;"
++        body = ("{ %suint64_t _t = (uint64_t)(%s) - (uint64_t)(%s) - (uint64_t)_cf;"
+                 " _cf = (int)((_t >> %d) & 1);"
+                 " _fb = (((uint32_t)(%s) ^ (uint32_t)(%s)) & ((uint32_t)(%s) ^ (uint32_t)_t)) >> %d & 1u;"
+-                " %s }  /* sbb */"
+-                % (dst, src, w, dst, src, dst, w - 1,
+-                   _fmt_operand_write(ops[0], "(uint32_t)_t")),
+-                self._result_snapshot(ops, "sbb")]
++                " %s"
++                % (load, dst, src, w, dst, src, dst, w - 1,
++                   _fmt_operand_write(ops[0], "(uint32_t)_t")))
++        return self._carry_rmw_close(ops, "sbb", body, result)
+ 
+     def _lift_adc(self, insn, ops):
+         """ADC: add with carry."""
+@@ -2341,13 +2454,35 @@ class Lifter:
+         dst = _fmt_operand_read(ops[0])
+         src = _narrow_source(ops)
+         w = (_operand_width(ops[0]) or 4) * 8
+-        return ["{ uint64_t _t = (uint64_t)(%s) + (uint64_t)(%s) + (uint64_t)_cf;"
++        load, dst, src, result = self._carry_rmw_load(ops, dst, src)
++        body = ("{ %suint64_t _t = (uint64_t)(%s) + (uint64_t)(%s) + (uint64_t)_cf;"
+                 " _cf = (int)((_t >> %d) & 1);"
+                 " _fb = (((uint32_t)(%s) ^ (uint32_t)_t) & ((uint32_t)(%s) ^ (uint32_t)_t)) >> %d & 1u;"
+-                " %s }  /* adc */"
+-                % (dst, src, w, dst, src, w - 1,
+-                   _fmt_operand_write(ops[0], "(uint32_t)_t")),
+-                self._result_snapshot(ops, "adc")]
++                " %s"
++                % (load, dst, src, w, dst, src, w - 1,
++                   _fmt_operand_write(ops[0], "(uint32_t)_t")))
++        return self._carry_rmw_close(ops, "adc", body, result)
++
++    @staticmethod
++    def _carry_rmw_load(ops, dst, src):
++        """adc/sbb on memory: the memory operand loaded once (_rmw_block).
++
++        Returns the declaration to open the block with, the expressions the
++        body reads the destination and the source through, and the result to
++        snapshot (None for a register destination, whose snapshot keeps its
++        plain form after the block)."""
++        if ops[0].type == "mem":
++            return f"uint32_t _d = {dst}; ", "_d", src, "(uint32_t)_t"
++        if ops[1].type == "mem":
++            return f"uint32_t _s = {src}; ", dst, "_s", None
++        return "", dst, src, None
++
++    def _carry_rmw_close(self, ops, m, body, result):
++        snap = self._result_snapshot(ops, m, value=result)
++        if result is None:
++            return [f"{body} }}  /* {m} */", snap]
++        # The snapshot reads _t, so it goes inside the block.
++        return [f"{body} {snap} }}  /* {m} */"]
+ 
+     def _lift_double_shift(self, insn, ops, m):
+         """SHLD/SHRD, with x86's count rules rather than C's.
+@@ -2378,14 +2513,21 @@ class Lifter:
+         src = _fmt_operand_read(ops[1])
+         cnt = _fmt_operand_read(ops[2])
+         w = (_operand_width(ops[0]) or 4) * 8
++        load = result = None
++        if ops[0].type == "mem":
++            # Read once, inside the guard, and snapshot the computed value.
++            load, dst, result = dst, "_d", "_r"
+         expr = (f"({dst} << _c) | ({src} >> ({w} - _c))" if m == "shld"
+                 else f"({dst} >> _c) | ({src} << ({w} - _c))")
++        if load:
++            load, expr = f"uint32_t _d = {load}, _r = {expr};", "_r"
+         # A masked count of zero leaves the destination AND the flags alone,
+         # so the result snapshot lives inside the guard with the write.
+         return ["{ uint32_t _c = (uint32_t)(%s) & 31u; if (_c && _c < %uu) {"
+-                " %s %s } }  /* %s */"
+-                % (cnt, w, _fmt_operand_write(ops[0], expr),
+-                   self._result_snapshot(ops, m), m)]
++                " %s%s %s } }  /* %s */"
++                % (cnt, w, f"{load} " if load else "",
++                   _fmt_operand_write(ops[0], expr),
++                   self._result_snapshot(ops, m, value=result), m)]
+ 
+     def _lift_shld(self, insn, ops):
+         return self._lift_double_shift(insn, ops, "shld")
+@@ -2426,6 +2568,14 @@ class Lifter:
      def _lift_muldiv(self, insn, ops, m):
          if len(ops) < 1:
              return [f"/* {m}: no operand */"]
@@ -22844,10 +23363,14 @@ index 02387bf..276c0e1 100644
 +        # div/idiv divide AX or DX:AX, see _lift_narrow_muldiv.
 +        if m in ("div", "idiv") and (_operand_width(ops[0]) or 4) < 4:
 +            return self._lift_narrow_muldiv(ops, m)
++        # The divisor is read once, before eax is written. Read per use, a
++        # memory divisor was two volatile loads that another thread could
++        # split, and `div eax` took the remainder against the quotient it
++        # had just stored in eax instead of against the divisor.
          src = _fmt_operand_read(ops[0])
          w = _operand_width(ops[0]) or 4
          if m == "mul":
-@@ -2466,6 +2470,51 @@ class Lifter:
+@@ -2466,11 +2616,66 @@ class Lifter:
              ]
          return [f"/* {m}: unhandled */"]
  
@@ -22899,11 +23422,871 @@ index 02387bf..276c0e1 100644
      def _lift_shift(self, insn, ops, c_op):
          if len(ops) < 2:
              return [f"/* shift: bad operands */"]
+         dst = _fmt_operand_read(ops[0])
+-        cnt = f"(({_fmt_operand_read(ops[1])}) & 31u)"
++        # x86 masks the count to five bits for every operand width, and C
++        # leaves a shift of 32 or more undefined, so the mask is emitted on
++        # every count, the immediate ones included.
++        cnt, count = self._shift_count(ops)
++        expr = f"(uint32_t)({dst}) {c_op} {cnt}"
++        decls = result = None
++        if ops[0].type == "mem":
++            # Read once, snapshot the computed value (_rmw_block).
++            decls = f"uint32_t _d = {dst}, _r = (uint32_t)(_d) {c_op} {cnt};"
++            dst, expr, result = "_d", "_r", "_r"
++        decls = self._with_count(count, decls)
+         out = []
+         if self.needs_cf:
+             w = (_operand_width(ops[0]) or 4) * 8
+@@ -2478,9 +2683,44 @@ class Lifter:
+             # must stay defined. A masked zero preserves the incoming carry.
+             bit = f"(({cnt}) - 1) & 31u" if c_op == ">>" else f"({w} - ({cnt})) & 31u"
+             out.append(f"if ({cnt}) _cf = (int)(((uint32_t)({dst}) >> ({bit})) & 1u);")
+-        out.append(_fmt_operand_write(ops[0], f"(uint32_t)({dst}) {c_op} {cnt}"))
+-        out.append(self._result_snapshot(ops, "shift"))
+-        return out
++        out.append(_fmt_operand_write(ops[0], expr))
++        out.append(self._count_guarded(
++            count, self._result_snapshot(ops, "shift", value=result)))
++        return self._rmw_block(decls, out) if decls else out
++
++    @staticmethod
++    def _shift_count(ops):
++        """The masked count of shl/shr/sar, and its run-time load if any.
++
++        x86 leaves every flag alone on a masked count of zero, so a shift by
++        cl that comes to 0 at run time must not replace the snapshot an
++        earlier flag setter left behind. The snapshot was written
++        unconditionally. This keeps the snapshot STATE only: a consumer is
++        still decoded at lift time with the shift as its setter, so it reads
++        the kept state right only when the earlier setter also left its
++        result in _fa (and/or/xor/sub/inc/dec before jz/js), never a cmp's
++        lhs-against-rhs; shld/shrd share that gap. shld/shrd already keep theirs inside the count guard,
++        and these follow them: the count is taken into _c before the write,
++        since `shl ecx, cl` replaces the count with the result and a guard
++        that re-read cl after the write would test the wrong value.
++
++        An immediate count is known at lift time and stays inline. Returns
++        (the C count, the declaration of _c or None).
++        """
++        cnt = f"(({_fmt_operand_read(ops[1])}) & 31u)"
++        if ops[1].type == "imm":
++            return cnt, None
++        return "_c", f"uint32_t _c = {cnt};"
++
++    @staticmethod
++    def _with_count(count, decls):
++        if count is None:
++            return decls
++        return f"{count} {decls}" if decls else count
++
++    @staticmethod
++    def _count_guarded(count, snap):
++        return f"if (_c) {{ {snap} }}" if count else snap
+ 
+     def _lift_sar(self, insn, ops):
+         """Arithmetic shift right, at the operand's own width.
+@@ -2513,15 +2753,25 @@ class Lifter:
+         if len(ops) < 2:
+             return ["/* sar: bad operands */"]
+         dst = _fmt_operand_read(ops[0])
+-        cnt = f"(({_fmt_operand_read(ops[1])}) & 31u)"
++        cnt, count = self._shift_count(ops)
+         width = (_operand_width(ops[0]) or 4) * 8
++        load = decls = result = None
++        if ops[0].type == "mem":
++            # Read once, snapshot the computed value (_rmw_block).
++            load, dst = dst, "_d"
+         signed = f"(int32_t)(int{width}_t)({dst})"
++        expr = f"(uint32_t)(({signed}) >> {cnt})"
++        if load:
++            decls = f"uint32_t _d = {load}, _r = {expr};"
++            expr = result = "_r"
++        decls = self._with_count(count, decls)
+         out = []
+         if self.needs_cf:
+             out.append(f"if ({cnt}) _cf = (int)(((uint32_t)({signed}) >> ((({cnt}) - 1) & 31u)) & 1);")
+-        out.append(_fmt_operand_write(ops[0], f"(uint32_t)(({signed}) >> {cnt})"))
+-        out.append(self._result_snapshot(ops, "sar"))
+-        return out
++        out.append(_fmt_operand_write(ops[0], expr))
++        out.append(self._count_guarded(
++            count, self._result_snapshot(ops, "sar", value=result)))
++        return self._rmw_block(decls, out) if decls else out
+ 
+     def _lift_rotate_carry(self, insn, ops, m):
+         """rcl/rcr: the carry flag is one of the bits being rotated.
+diff --git a/tools/recomp/test_flag_join.py b/tools/recomp/test_flag_join.py
+index 054463b..f1d5199 100644
+--- a/tools/recomp/test_flag_join.py
++++ b/tools/recomp/test_flag_join.py
+@@ -127,3 +127,52 @@ def test_ors_into_different_registers_join_on_each_edge():
+         code = translate(bytes.fromhex('85c9740689d109d9eb0209da' + jcc + '0140c3'))
+         assert code.count(f'_jf_0001000C = ({cond}) ? 1 : 0;') == 2, code
+         assert 'if (_flags' not in code, code
++
++
++def test_zero_flag_join_reads_the_snapshot_after_a_move():
++    # BLiNX 1's Round 1 boss (0x3B590): rand() % 2 picks its hop direction.
++    # and eax,0x80000001; jns join; dec eax; or eax,-2; inc eax;
++    # join: mov eax,[esi+0x10]; je other; or eax,8; jmp out; other: and eax,-9; out: ret
++    # The and edge and the inc edge merge into one zero-flag state; the je
++    # must read their published result, not eax, which the mov reloaded.
++    code = translate(bytes.fromhex('250100008079054883c8fe408b4610740583c808eb0383e0f7c3'))
++    assert 'if ((_fa == 0)) goto' in code, code
++    assert 'if ((eax == 0))' not in code, code
++
++
++def test_zero_flag_join_snapshot_is_width_masked():
++    # The same shape at 8 bits: and al,1; jns join; dec al; or al,0xfe;
++    # inc al; join: mov al,[esi+0x10]; jne out; nop; out: ret
++    code = translate(bytes.fromhex('24017906fec80cfefec08a46107501' + '90c3'))
++    assert 'if ((_fa != 0)) goto' in code, code
++    assert 'LO8(eax) != 0' not in code, code
++    # both edges into the join publish the 8-bit result, masked: the and on
++    # the jns edge, the inc on the fall-through
++    assert ('_fa = (uint32_t)(LO8(eax)) & 0xFFu; _fas = (int32_t)(int8_t)(_fa);'
++            ' /* and result */') in code, code
++    assert ('_fa = (uint32_t)(LO8(eax)) & 0xFFu;\n'
++            '    _fas = (int32_t)(int8_t)(_fa); _fb = (_fa == 0x80u);'
++            ' /* inc result/SF/OF; CF unchanged */') in code, code
++
++
++def test_zero_flag_join_snapshot_at_16_bits():
++    # and ax,1; jns join; dec ax; or ax,-2; inc ax;
++    # join: mov ax,[esi+0x10]; je out; nop; out: ret
++    code = translate(bytes.fromhex('66250100' '7908' '6648' '6683c8fe' '6640'
++                                   '668b4610' '7401' '90' 'c3'))
++    assert 'if ((_fa == 0)) goto' in code, code
++    assert 'LO16(eax) == 0' not in code, code
++    assert ('_fa = (uint32_t)(LO16(eax)) & 0xFFFFu; _fas = (int32_t)(int16_t)(_fa);'
++            ' /* and result */') in code, code
++    assert ('_fa = (uint32_t)(LO16(eax)) & 0xFFFFu;\n'
++            '    _fas = (int32_t)(int16_t)(_fa); _fb = (_fa == 0x8000u);'
++            ' /* inc result/SF/OF; CF unchanged */') in code, code
++
++
++def test_zero_flag_join_feeds_a_setcc_after_a_move():
++    # The 32-bit shape with a sete in place of the je:
++    # and eax,0x80000001; jns join; dec eax; or eax,-2; inc eax;
++    # join: mov eax,[esi+0x10]; sete al; ret
++    code = translate(bytes.fromhex('250100008079054883c8fe40' '8b4610' '0f94c0' 'c3'))
++    assert 'SET_LO8(eax, ((_fa == 0)) ? 1 : 0)' in code, code
++    assert '(eax == 0)' not in code, code
+diff --git a/tools/recomp/test_lifter_atomics.py b/tools/recomp/test_lifter_atomics.py
+index cd1dcb4..d3f9a6f 100644
+--- a/tools/recomp/test_lifter_atomics.py
++++ b/tools/recomp/test_lifter_atomics.py
+@@ -55,3 +55,72 @@ class AtomicLiftTest(unittest.TestCase):
+                 generated = _lift(m, "edx")
+                 self.assertNotIn("TODO", generated)
+                 self.assertIn("RECOMP_ATOMIC_", generated)
++
++
++def _lift_ops(mnemonic, ops):
++    insn = Instruction(0, 2, mnemonic, "", "8701")
++    insn.operands = ops
++    lifted, _ = lift_basic_block(
++        Lifter(), BasicBlock(start=0, instructions=[insn]))
++    return chr(10).join(lifted)
++
++
++def _mem(size=4, base="ecx", disp=0):
++    return Operand(type="mem", mem_base=base, mem_index=None, mem_scale=1,
++                   mem_disp=disp, mem_size=size)
++
++
++class XchgLiftTest(unittest.TestCase):
++    """xchg with a memory operand is locked without a prefix: it is the x86
++    test-and-set (CRI's ADX try-lock takes its lock with one). A load then a
++    store lets two host threads both read the lock free and both take it."""
++
++    def test_dword_xchg_is_atomic_in_either_operand_order(self):
++        for ops in ([_mem(), Operand(type="reg", reg="eax")],
++                    [Operand(type="reg", reg="eax"), _mem()]):
++            with self.subTest(first=ops[0].type):
++                generated = _lift_ops("xchg", ops)
++                self.assertIn("RECOMP_ATOMIC_XCHG32(XBOX_PTR(_xa), _xv)",
++                              generated)
++                self.assertIn("eax = _xv;", generated)
++
++    def test_narrow_forms_use_their_own_width(self):
++        cases = {1: ("al", "RECOMP_ATOMIC_XCHG8", "SET_LO8(eax, _xv);"),
++                 2: ("dx", "RECOMP_ATOMIC_XCHG16", "SET_LO16(edx, _xv);")}
++        for size, (reg, macro, setter) in cases.items():
++            with self.subTest(size=size):
++                generated = _lift_ops(
++                    "xchg", [_mem(size), Operand(type="reg", reg=reg)])
++                self.assertIn(macro, generated)
++                self.assertIn(setter, generated)
++
++    def test_lock_prefixed_xchg_lifts_the_same_way(self):
++        generated = _lift_ops("lock xchg",
++                              [_mem(), Operand(type="reg", reg="edx")])
++        self.assertIn("RECOMP_ATOMIC_XCHG32", generated)
++        self.assertNotIn("TODO", generated)
++
++    def test_hardware_windows_keep_the_plain_access(self):
++        # The MMIO fault decoders understand loads and stores, not host
++        # atomics, so an address in the windows takes the plain arm.
++        generated = _lift_ops("xchg", [_mem(), Operand(type="reg", reg="eax")])
++        self.assertIn("if (_xa <= 0xFCFFFFFCu)", generated)
++        self.assertIn("MEM32(_xa) = _xv;", generated)
++        apu = Operand(type="mem", mem_base=None, mem_index=None, mem_scale=1,
++                      mem_disp=0xFE820010, mem_size=4)
++        generated = _lift_ops("xchg", [apu, Operand(type="reg", reg="eax")])
++        self.assertNotIn("RECOMP_ATOMIC_", generated)
++        self.assertIn("MEM32(0xFE820010u) = _xv;", generated)
++
++    def test_constant_ram_address_needs_no_runtime_check(self):
++        ram = Operand(type="mem", mem_base=None, mem_index=None, mem_scale=1,
++                      mem_disp=0x2A1D30, mem_size=4)
++        generated = _lift_ops("xchg", [ram, Operand(type="reg", reg="eax")])
++        self.assertIn("RECOMP_ATOMIC_XCHG32", generated)
++        self.assertNotIn("if (_xa", generated)
++
++    def test_register_pair_is_unchanged(self):
++        generated = _lift_ops("xchg", [Operand(type="reg", reg="eax"),
++                                       Operand(type="reg", reg="ebx")])
++        self.assertNotIn("RECOMP_ATOMIC_", generated)
++        self.assertIn("ebx = _tmp;", generated)
+diff --git a/tools/recomp/test_lifter_rmw_read_once.py b/tools/recomp/test_lifter_rmw_read_once.py
+new file mode 100644
+index 0000000..1569ea5
+--- /dev/null
++++ b/tools/recomp/test_lifter_rmw_read_once.py
+@@ -0,0 +1,386 @@
++"""A memory read-modify-write reads its operand once, as x86 does.
++
++Guest memory operands lift to volatile MEMn accesses, so every textual read
++is its own load. `add [mem], eax` used to load the destination for the carry,
++again for the sum and a third time, after the store, for the flag snapshot;
++`sub eax, [mem]` loaded its source for _fb, the carry and the difference,
++and `sbb eax, [mem]` for the result and the overflow; a 32-bit `div [mem]`
++loaded the divisor for the quotient and again for the remainder. Another
++guest thread, or a trapped hardware register, could hand each load a different
++value, and the flags then described a result that was never stored. The lifts now load once into a local and take the carry, the
++stored value and the snapshot from it (Lifter._rmw_block).
++
++The fixture counts every MEMn access: a memory destination must cost exactly
++one load and one store, a memory source or divisor one load. Each memory form
++is also run against the register form of the same instruction, which this
++change leaves byte-identical, so the value, _fa/_fas/_fb and _cf have to agree
++too. The old lifter fails the counts.
++
++`div eax` reads its divisor after eax already holds the quotient when the
++divisor is read per use; it is checked against 64-bit arithmetic here.
++
++Last, the shl/shr count: x86 masks it to five bits at every operand width,
++and the sweep checks the lifted shift against that across counts 0..63,
++including CF and the masked-zero count that must leave CF alone.
++"""
++
++import os
++import subprocess
++import tempfile
++
++import pytest
++
++from .c_fixture import command, compiler
++from .disasm import Instruction, Operand
++from .lifter import Lifter
++
++PRELUDE = r"""
++#include <stdint.h>
++#include <stdio.h>
++#include <string.h>
++static uint32_t eax, ebx, ecx, edx;
++static uint32_t _fa, _fb;
++static int32_t _fas, _fbs;
++static int _cf;
++static uint8_t ram[16];
++static unsigned touches;
++static void *touch(uint32_t a) { touches++; return ram + a; }
++#define MEM8(a)  (*(volatile uint8_t *)touch(a))
++#define MEM16(a) (*(volatile uint16_t *)touch(a))
++#define MEM32(a) (*(volatile uint32_t *)touch(a))
++#define LO8(r)  ((uint8_t)((r) & 0xFF))
++#define HI8(r)  ((uint8_t)(((r) >> 8) & 0xFF))
++#define LO16(r) ((uint16_t)((r) & 0xFFFF))
++#define SET_LO8(r, v)  ((r) = ((r) & 0xFFFFFF00u) | ((uint32_t)(uint8_t)(v)))
++#define SET_HI8(r, v)  ((r) = ((r) & 0xFFFF00FFu) | (((uint32_t)(uint8_t)(v)) << 8))
++#define SET_LO16(r, v) ((r) = ((r) & 0xFFFF0000u) | ((uint32_t)(uint16_t)(v)))
++static const uint32_t vals[] = {
++    0u, 1u, 2u, 0x7Fu, 0x80u, 0xFFu, 0x100u, 0x7FFFu, 0x8000u, 0xFFFFu,
++    0x10000u, 0x7FFFFFFFu, 0x80000000u, 0x80000001u, 0xFFFFFFFFu,
++    0xDEADBEEFu, 0x12345678u, 0x0000FF80u };
++#define NV (sizeof vals / sizeof vals[0])
++"""
++
++_DREG = {1: "dl", 2: "dx", 4: "edx"}
++_AREG = {1: "al", 2: "ax", 4: "eax"}
++_MASK = {1: 0xFF, 2: 0xFFFF, 4: 0xFFFFFFFF}
++
++
++def _reg(name):
++    return Operand(type="reg", reg=name)
++
++
++def _imm(value):
++    return Operand(type="imm", imm=value)
++
++
++def _mem(width):
++    return Operand(type="mem", mem_disp=0, mem_size=width)
++
++
++def _lift(mnemonic, operands, needs_cf=True):
++    lifter = Lifter()
++    lifter.needs_cf = needs_cf
++    insn = Instruction(0, 3, mnemonic, "", "", operands=operands)
++    return "\n    ".join(lifter.lift_instruction(insn))
++
++
++def _build_and_run(source):
++    cc = compiler()
++    if not cc:
++        pytest.skip("C compiler unavailable")
++    with tempfile.TemporaryDirectory(prefix="rmw-once-") as tmp:
++        c, exe = os.path.join(tmp, "t.c"), os.path.join(tmp, "t.exe")
++        with open(c, "w") as f:
++            f.write(source)
++        built = subprocess.run(command(cc, [c], exe), check=False,
++                               capture_output=True, text=True)
++        assert built.returncode == 0, built.stdout + built.stderr + source
++        return subprocess.run([exe], check=False, capture_output=True,
++                              text=True)
++
++
++# (mnemonic, width, second operand or None, "dst" for a memory destination
++# or "src" for a memory source)
++_DST_CASES = [(m, w, src)
++              for w in (1, 2, 4)
++              for m, src in (("add", "eax"), ("sub", "eax"), ("and", "eax"),
++                             ("or", 0x5A), ("xor", "eax"), ("adc", "eax"),
++                             ("sbb", 0x3C), ("inc", None), ("dec", None),
++                             ("neg", None), ("shl", "cl"), ("shr", "cl"),
++                             ("sar", "cl"), ("shl", 1), ("sar", 7))]
++_SRC_CASES = [(m, w) for w in (1, 2, 4)
++              for m in ("add", "sub", "and", "or", "xor", "adc", "sbb")]
++
++
++def _second(src, width):
++    if src is None:
++        return []
++    if isinstance(src, int):
++        return [_imm(src)]
++    return [_reg(_AREG[width] if src == "eax" else src)]
++
++
++def _rmw_source():
++    """Each memory form beside its register form, run over the same inputs."""
++    funcs, checks = [], []
++    for i, (m, w, src) in enumerate(_DST_CASES):
++        second = _second(src, w)
++        funcs.append(f"static void mem_{i}(void) {{\n    "
++                     f"{_lift(m, [_mem(w)] + second)}\n}}\n"
++                     f"static void reg_{i}(void) {{\n    "
++                     f"{_lift(m, [_reg(_DREG[w])] + second)}\n}}")
++        checks.append((f"mem_{i}", f"reg_{i}", f"{m} [m{w * 8}]", w, 2))
++    base = len(_DST_CASES)
++    for j, (m, w) in enumerate(_SRC_CASES):
++        i = base + j
++        a = _reg(_AREG[w])
++        funcs.append(f"static void mem_{i}(void) {{\n    "
++                     f"{_lift(m, [a, _mem(w)])}\n}}\n"
++                     f"static void reg_{i}(void) {{\n    "
++                     f"{_lift(m, [a, _reg(_DREG[w])])}\n}}")
++        checks.append((f"mem_{i}", f"reg_{i}", f"{m} {a.reg}, [m{w * 8}]",
++                       w, 1))
++
++    body = []
++    for mem_fn, reg_fn, name, w, want in checks:
++        mask = f"0x{_MASK[w]:X}u"
++        body.append(f"""
++    for (unsigned i = 0; i < NV; i++) for (unsigned j = 0; j < NV; j++)
++    for (int cf = 0; cf < 2; cf++) {{
++        uint32_t a = vals[i], b = vals[j];
++        uint32_t m = a & {mask};
++        /* memory form */
++        memset(ram, 0, sizeof ram); memcpy(ram, &m, {w});
++        eax = b; ecx = b; edx = 0xCAFEF00Du; _cf = cf;
++        _fa = _fb = 0xA5A5A5A5u; _fas = _fbs = 0;
++        touches = 0; {mem_fn}();
++        unsigned t = touches;
++        uint32_t m_out = 0; memcpy(&m_out, ram, {w});
++        uint32_t m_eax = eax, m_fa = _fa, m_fb = _fb;
++        int32_t m_fas = _fas; int m_cf = _cf;
++        /* register form: edx (or dl/dx) holds the operand */
++        eax = b; ecx = b; _cf = cf; edx = (0xCAFEF00Du & ~{mask}) | m;
++        _fa = _fb = 0xA5A5A5A5u; _fas = _fbs = 0;
++        {reg_fn}();
++        uint32_t r_out = edx & {mask};
++        if (t != {want}) {{
++            printf("%s: %u guest accesses, want {want}\\n", "{name}", t);
++            return 1;
++        }}
++        if (m_out != r_out || m_eax != eax
++            || m_fa != _fa || m_fas != _fas || m_fb != _fb || m_cf != _cf) {{
++            printf("%s a=0x%X b=0x%X cf=%d: mem 0x%X fa 0x%X fb 0x%X cf %d"
++                   " / reg 0x%X fa 0x%X fb 0x%X cf %d\\n", "{name}", a, b, cf,
++                   m_out, m_fa, m_fb, m_cf, r_out, _fa, _fb, _cf);
++            return 1;
++        }}
++    }}""")
++    return (PRELUDE + "\n".join(funcs)
++            + "\nint main(void) {" + "".join(body)
++            + '\n    printf("OK\\n");\n    return 0;\n}\n')
++
++
++def test_memory_rmw_reads_once_and_matches_the_register_form():
++    ran = _build_and_run(_rmw_source())
++    assert ran.returncode == 0, ran.stdout + ran.stderr
++
++
++def test_memory_divisor_is_read_once_and_divides_like_the_register():
++    """div/idiv [m32] against x86's 64-by-32 divide, one load each."""
++    funcs = (f"static void d_mem(void) {{\n    {_lift('div', [_mem(4)])}\n}}\n"
++             f"static void i_mem(void) {{\n    {_lift('idiv', [_mem(4)])}\n}}\n")
++    main = r"""
++int main(void) {
++    static const uint32_t ds[] = {1u, 3u, 7u, 0x10u, 0x80000001u, 0xFFFFFFFFu,
++                                  0x12345u};
++    for (unsigned i = 0; i < NV; i++) for (unsigned k = 0; k < 7; k++) {
++        uint32_t d = ds[k], lo = vals[i];
++        memcpy(ram, &d, 4); eax = lo; edx = 0; touches = 0; d_mem();
++        if (touches != 1 || eax != lo / d || edx != lo % d) {
++            printf("div lo=0x%X d=0x%X: q 0x%X r 0x%X, %u accesses\n",
++                   lo, d, eax, edx, touches);
++            return 1;
++        }
++        int32_t sd = (int32_t)d, sl = (int32_t)lo;
++        if (sd == -1) continue;            /* INT_MIN / -1 faults on x86 */
++        memcpy(ram, &d, 4); eax = lo; edx = sl < 0 ? 0xFFFFFFFFu : 0;
++        touches = 0; i_mem();
++        if (touches != 1 || (int32_t)eax != sl / sd || (int32_t)edx != sl % sd) {
++            printf("idiv lo=0x%X d=0x%X: q 0x%X r 0x%X, %u accesses\n",
++                   lo, d, eax, edx, touches);
++            return 1;
++        }
++    }
++    printf("OK\n");
++    return 0;
++}
++"""
++    ran = _build_and_run(PRELUDE + funcs + main)
++    assert ran.returncode == 0, ran.stdout + ran.stderr
++
++
++def test_div_eax_takes_the_remainder_against_the_divisor():
++    """`div eax` / `idiv eax`: the divisor is eax as it was before the
++    quotient replaced it. Read per use, the remainder came out as
++    dividend % quotient, which differs once the true remainder is at least
++    the quotient: edx:eax = 1:0x80000001 gives q = 2, r = 0x7FFFFFFF."""
++    funcs = (f"static void d_eax(void) {{\n    {_lift('div', [_reg('eax')])}\n}}\n"
++             f"static void i_eax(void) {{\n    {_lift('idiv', [_reg('eax')])}\n}}\n")
++    main = r"""
++int main(void) {
++    static const uint32_t his[] = {0u, 1u, 2u, 0x7FFFu};
++    static const uint32_t los[] = {0x80000001u, 0xC0000000u, 0xFFFFFFFFu,
++                                   0x80000000u, 7u, 0x12345678u};
++    for (unsigned h = 0; h < 4; h++) for (unsigned l = 0; l < 6; l++) {
++        uint32_t hi = his[h], lo = los[l];
++        uint64_t n = ((uint64_t)hi << 32) | lo;
++        if (hi >= lo) continue;            /* quotient overflow: #DE on x86 */
++        edx = hi; eax = lo; d_eax();
++        if (eax != (uint32_t)(n / lo) || edx != (uint32_t)(n % lo)) {
++            printf("div eax %X:%X: q 0x%X r 0x%X, want 0x%X 0x%X\n", hi, lo,
++                   eax, edx, (uint32_t)(n / lo), (uint32_t)(n % lo));
++            return 1;
++        }
++    }
++    /* idiv: the divisor is the low word itself. 1:0x40000001 over
++       0x40000001 is 4 rem 0x3FFFFFFD, the case the per-use read got wrong
++       (it gave n % 4 = 1); the rest are plain and negative. */
++    struct { uint32_t hi, lo; } ic[] = {{1u, 0x40000001u}, {0, 7u},
++                                        {0xFFFFFFFFu, 0xFFFFFFFDu},
++                                        {1u, 0x7FFFFFFFu},
++                                        {0xFFFFFFFFu, 0x80000001u}};
++    for (unsigned k = 0; k < sizeof ic / sizeof ic[0]; k++) {
++        int64_t n = (int64_t)(((uint64_t)ic[k].hi << 32) | ic[k].lo);
++        int32_t d = (int32_t)ic[k].lo;
++        edx = ic[k].hi; eax = ic[k].lo; i_eax();
++        if ((int32_t)eax != (int32_t)(n / d) || (int32_t)edx != (int32_t)(n % d)) {
++            printf("idiv eax %X:%X: q 0x%X r 0x%X, want 0x%X 0x%X\n",
++                   ic[k].hi, ic[k].lo, eax, edx,
++                   (uint32_t)(n / d), (uint32_t)(n % d));
++            return 1;
++        }
++    }
++    printf("OK\n");
++    return 0;
++}
++"""
++    ran = _build_and_run(PRELUDE + funcs + main)
++    assert ran.returncode == 0, ran.stdout + ran.stderr
++
++
++def _double_shift_source(mutate=lambda text: text):
++    """shld/shrd [m16/m32], bx/ebx, cl beside the dx/edx register form.
++
++    mutate rewrites the memory form's lifted text, so the harness can be shown
++    to reject a lift that wires _d and _r the wrong way round."""
++    funcs, calls = [], []
++    for width in (2, 4):
++        bits = width * 8
++        mask = f"0x{_MASK[width]:X}u"
++        src = _reg("bx" if width == 2 else "ebx")
++        for m in ("shld", "shrd"):
++            name = f"{m}_{width}"
++            mem_text = mutate(_lift(m, [_mem(width), src, _reg("cl")]))
++            reg_text = _lift(m, [_reg(_DREG[width]), src, _reg("cl")])
++            funcs.append(f"static void {name}_mem(void) {{\n    {mem_text}\n}}\n"
++                         f"static void {name}_reg(void) {{\n    {reg_text}\n}}")
++            calls.append(f"""
++    for (unsigned i = 0; i < NV; i++) for (unsigned j = 0; j < NV; j += 3)
++    for (uint32_t cnt = 0; cnt < 40; cnt++) {{
++        uint32_t v = vals[i] & {mask}, b = vals[j], c = cnt & 31u;
++        /* a masked count of 0, or one past the 16-bit width, does nothing:
++           no load, no store, no flags */
++        unsigned want = (c && c < {bits}) ? 2 : 0;
++        memset(ram, 0, sizeof ram); memcpy(ram, &v, {width});
++        ebx = b; ecx = 0xABCDEF00u | cnt; _fa = 0xA5A5A5A5u; _fas = 0;
++        touches = 0; {name}_mem();
++        unsigned t = touches;
++        uint32_t m_out = 0; memcpy(&m_out, ram, {width});
++        uint32_t m_fa = _fa; int32_t m_fas = _fas;
++        ebx = b; ecx = 0xABCDEF00u | cnt; _fa = 0xA5A5A5A5u; _fas = 0;
++        edx = (0xCAFEF00Du & ~{mask}) | v;
++        {name}_reg();
++        if (t != want || m_out != (edx & {mask}) || m_fa != _fa
++            || m_fas != _fas || (!want && (m_out != v || m_fa != 0xA5A5A5A5u))) {{
++            printf("{name} v=0x%X b=0x%X cnt=%u: %u accesses (want %u),"
++                   " mem 0x%X fa 0x%X / reg 0x%X fa 0x%X\\n", v, b, cnt, t,
++                   want, m_out, m_fa, edx & {mask}, _fa);
++            return 1;
++        }}
++    }}""")
++    return (PRELUDE + "\n".join(funcs) + "\nint main(void) {"
++            + "".join(calls) + '\n    printf("OK\\n");\n    return 0;\n}\n')
++
++
++def test_double_shift_on_memory_reads_once_and_matches_the_register():
++    """shld/shrd [mem]: one load and one store inside the count guard, the
++    register form's value and flags, and nothing at all for a masked count of
++    zero or a count at or past the operand width."""
++    ran = _build_and_run(_double_shift_source())
++    assert ran.returncode == 0, ran.stdout + ran.stderr
++
++
++@pytest.mark.parametrize("old, new", (
++    ("_fa = (uint32_t)(_r)", "_fa = (uint32_t)(_d)"),   # flags from the input
++    ("(0) = _r;", "(0) = _d;"),                          # stores the input
++    ("_fa = (uint32_t)(_r)", "_fa = (uint32_t)(MEM32(0))"),  # reads again
++))
++def test_double_shift_harness_rejects_miswired_locals(old, new):
++    def mutate(text):
++        assert old in text, text
++        return text.replace(old, new)
++    ran = _build_and_run(_double_shift_source(mutate))
++    assert ran.returncode != 0, ran.stdout
++
++
++@pytest.mark.parametrize("mnemonic", ("shl", "sal", "shr"))
++@pytest.mark.parametrize("count", (_reg("cl"), _imm(1), _imm(33)))
++def test_every_shift_count_carries_the_five_bit_mask(mnemonic, count):
++    for width in (1, 2, 4):
++        for dst in (_reg(_AREG[width]), _mem(width)):
++            text = _lift(mnemonic, [dst, count])
++            assert "& 31u)" in text, text
++
++
++def test_shift_by_cl_matches_x86_with_the_count_masked():
++    """shl/shr at 8, 16 and 32 bits, register and memory, counts 0..63.
++
++    x86 masks the count to five bits first, so a count of 32 is a shift by
++    nothing and 33 a shift by one, and a byte shifted by 8..31 comes out zero.
++    CF is the last bit shifted out for counts 1..width, and a masked count of
++    zero leaves CF alone. Past the width CF is undefined on x86 and is not
++    checked."""
++    funcs, calls = [], []
++    for width in (1, 2, 4):
++        bits = width * 8
++        mask = f"0x{_MASK[width]:X}u"
++        for m, op in (("shl", "<<"), ("shr", ">>")):
++            for kind, dst in (("reg", _reg(_AREG[width])), ("mem", _mem(width))):
++                name = f"{m}_{kind}_{width}"
++                funcs.append(f"static void {name}(void) {{\n    "
++                             f"{_lift(m, [dst, _reg('cl')])}\n}}")
++                read = "eax" if kind == "reg" else "m_out"
++                carry_bit = (f"(v >> ({bits} - c)) & 1u" if op == "<<"
++                             else "(v >> (c - 1)) & 1u")
++                calls.append(f"""
++    for (unsigned i = 0; i < NV; i++) for (uint32_t cnt = 0; cnt < 64; cnt++)
++    for (int cf = 0; cf < 2; cf++) {{
++        uint32_t v = vals[i] & {mask}, c = cnt & 31u, m_out = 0;
++        memset(ram, 0, sizeof ram); memcpy(ram, &v, {width});
++        eax = {"v" if kind == "reg" else "0"}; ecx = 0xABCDEF00u | cnt; _cf = cf;
++        {name}();
++        memcpy(&m_out, ram, {width});
++        uint32_t got = ({read}) & {mask};
++        uint32_t want = (uint32_t)((uint64_t)v {op} c) & {mask};
++        int want_cf = c == 0 ? cf : (c <= {bits} ? (int)({carry_bit}) : _cf);
++        if (got != want || _cf != want_cf) {{
++            printf("{name} v=0x%X cnt=%u: 0x%X cf %d, want 0x%X cf %d\\n",
++                   v, cnt, got, _cf, want, want_cf);
++            return 1;
++        }}
++    }}""")
++    source = (PRELUDE + "\n".join(funcs) + "\nint main(void) {"
++              + "".join(calls) + '\n    printf("OK\\n");\n    return 0;\n}\n')
++    ran = _build_and_run(source)
++    assert ran.returncode == 0, ran.stdout + ran.stderr
+diff --git a/tools/recomp/test_lifter_sar_width.py b/tools/recomp/test_lifter_sar_width.py
+index e645196..48d9a9b 100644
+--- a/tools/recomp/test_lifter_sar_width.py
++++ b/tools/recomp/test_lifter_sar_width.py
+@@ -35,8 +35,11 @@ def _sar(dst, cnt):
+     lifted = Lifter().lift_instruction(insn)
+     # needs_cf is off, so the statements are the write and the result
+     # snapshot the condition reads -- see Lifter._result_snapshot. The sweep
+-    # is about the write; the snapshot rides along harmlessly.
+-    assert len(lifted) == 2, lifted
++    # is about the write; the snapshot rides along harmlessly. A memory
++    # destination wraps both in a block that loads it once (_rmw_block), and
++    # so does a register count, which is taken into _c before the write.
++    block = dst.type == "mem" or cnt.type != "imm"
++    assert len(lifted) == (3 if block else 2), lifted
+     return " ".join(lifted)
+ 
+ 
+diff --git a/tools/recomp/test_lifter_shift_count_zero.py b/tools/recomp/test_lifter_shift_count_zero.py
+new file mode 100644
+index 0000000..ffebffe
+--- /dev/null
++++ b/tools/recomp/test_lifter_shift_count_zero.py
+@@ -0,0 +1,200 @@
++"""shl/shr/sar by cl leave the flags alone when the masked count is zero.
++
++x86 masks the count to five bits and, at a masked count of zero, changes
++neither the destination nor any flag. _lift_shift and _lift_sar wrote the
++result snapshot (_fa/_fas) unconditionally, so `shl eax, cl` with cl = 0 or
++cl = 32 replaced the snapshot an earlier flag setter had left there.
++shld/shrd already keep their snapshot inside the count guard; these now do
++the same, with the count taken into _c before the write, because
++`shl ecx, cl` overwrites its own count.
++
++The behaviour test lifts a real cmp followed by each shift form, at every
++width and for a register and a memory destination, and runs it across counts
++0..40: the flag state (_fa, _fas, _fb, _fbs, _cf) must survive a masked zero
++and must be the shift's result otherwise, and the shifted value must match
++x86. The negative control removes the guard again and requires the sweep to
++fail at cl = 0 and cl = 32.
++
++It checks the flag state only, not what a later jcc decides: the lift still
++treats the shift as the setter, so after `cmp edx, ebx; shl eax, cl` with
++cl = 0 a `je` evaluates `_fa == 0` (edx == 0), not edx == ebx.
++"""
++
++import re
++import subprocess
++import tempfile
++from pathlib import Path
++
++import pytest
++
++from .c_fixture import command, compiler
++from .disasm import Instruction, Operand
++from .lifter import Lifter
++
++_PRELUDE = r"""
++#include <stdint.h>
++#include <stdio.h>
++static uint32_t eax, ebx, ecx, edx;
++static uint32_t _fa, _fb;
++static int32_t _fas, _fbs;
++static int _cf;
++static uint8_t ram[16];
++#define MEM8(a)  (*(volatile uint8_t *)(ram + (a)))
++#define MEM16(a) (*(volatile uint16_t *)(ram + (a)))
++#define MEM32(a) (*(volatile uint32_t *)(ram + (a)))
++#define LO8(r)  ((uint8_t)((r) & 0xFF))
++#define LO16(r) ((uint16_t)((r) & 0xFFFF))
++#define SET_LO8(r, v)  ((r) = ((r) & 0xFFFFFF00u) | ((uint32_t)(uint8_t)(v)))
++#define SET_LO16(r, v) ((r) = ((r) & 0xFFFF0000u) | ((uint32_t)(uint16_t)(v)))
++static const uint32_t vals[] = {
++    0u, 1u, 0x7Fu, 0x80u, 0xFFu, 0x8000u, 0xFFFFu, 0x80000000u,
++    0xFFFFFFFFu, 0xDEADBEEFu, 0x12345678u };
++#define NV (sizeof vals / sizeof vals[0])
++"""
++
++_AREG = {1: "al", 2: "ax", 4: "eax"}
++_MASK = {1: 0xFF, 2: 0xFFFF, 4: 0xFFFFFFFF}
++_MNEMONICS = ("shl", "shr", "sar")
++
++
++def _reg(name):
++    return Operand(type="reg", reg=name)
++
++
++def _lift(mnemonic, ops):
++    lifter = Lifter()
++    lifter.needs_cf = True
++    insn = Instruction(0, 3, mnemonic, "", "", operands=ops)
++    return "\n".join(lifter.lift_instruction(insn))
++
++
++def _shift_ops(width, memory):
++    dst = (Operand(type="mem", mem_disp=0, mem_size=width) if memory
++           else _reg(_AREG[width]))
++    return [dst, _reg("cl")]
++
++
++def _reference(mnemonic, width):
++    bits = width * 8
++    if mnemonic == "shl":
++        return "(uint32_t)((uint64_t)d << n)"
++    if mnemonic == "shr":
++        return "(d >> n)"
++    return "(uint32_t)((int32_t)(int%d_t)d >> n)" % bits
++
++
++def _source(mnemonic, width, memory, shift):
++    mask = "0x%Xu" % _MASK[width]
++    cmp = _lift("cmp", [_reg("edx"), _reg("ebx")])
++    if memory:
++        load = "MEM%d(0) = (uint%d_t)d;" % (width * 8, width * 8)
++        read = "MEM%d(0)" % (width * 8)
++    else:
++        load, read = "eax = d;", "(eax & %s)" % mask
++    return _PRELUDE + r"""
++static int failures;
++static void check(uint32_t d, uint32_t c, uint32_t x, uint32_t y)
++{
++    uint32_t n = c & 31u, want;
++    uint32_t fa, fb, cf; int32_t fas, fbs;
++    edx = x; ebx = y;
++    %(cmp)s
++    fa = _fa; fb = _fb; fas = _fas; fbs = _fbs; cf = (uint32_t)_cf;
++    %(load)s ecx = c;
++    %(shift)s
++    d &= %(mask)s;
++    want = (%(ref)s) & %(mask)s;
++    if (n == 0) want = d;
++    if ((%(read)s) != want) {
++        if (failures++ < 12)
++            printf("value d=0x%%X c=%%u got 0x%%X want 0x%%X\n",
++                   d, c, (unsigned)(%(read)s), want);
++    } else if (n == 0 && (_fa != fa || _fas != fas || _fb != fb
++                          || _fbs != fbs || (uint32_t)_cf != cf)) {
++        if (failures++ < 12)
++            printf("flags d=0x%%X c=%%u _fa 0x%%X was 0x%%X\n",
++                   d, c, _fa, fa);
++    } else if (n != 0 && _fa != want) {
++        if (failures++ < 12)
++            printf("result d=0x%%X c=%%u _fa 0x%%X want 0x%%X\n",
++                   d, c, _fa, want);
++    }
++}
++
++int main(void)
++{
++    for (unsigned i = 0; i < NV; i++)
++        for (uint32_t c = 0; c <= 40; c++) {
++            check(vals[i], c, 5u, 7u);
++            check(vals[i], c, 0xFFFFFFFFu, 0u);
++        }
++    return failures ? 1 : 0;
++}
++""" % {"cmp": cmp, "load": load, "shift": shift, "mask": mask,
++       "ref": _reference(mnemonic, width), "read": read}
++
++
++def _run(source):
++    cc = compiler()
++    if not cc:
++        pytest.skip("C compiler unavailable")
++    with tempfile.TemporaryDirectory() as temp:
++        src = Path(temp) / "test.c"
++        src.write_text(source)
++        exe = Path(temp) / "test.exe"
++        built = subprocess.run(command(cc, [src], exe),
++                               capture_output=True, text=True)
++        assert built.returncode == 0, built.stderr
++        return subprocess.run([str(exe)], capture_output=True, text=True)
++
++
++def _unguarded(text):
++    """The lifter's own output with the count guard on the snapshot removed,
++    which is what it emitted before."""
++    return re.sub(r"if \(_c\) \{ (_fa = [^}]*) \}", r"\1", text)
++
++
++_CASES = [(m, w, mem) for m in _MNEMONICS for w in (1, 2, 4)
++          for mem in (False, True)]
++
++
++@pytest.mark.parametrize("mnemonic,width,memory", _CASES)
++def test_masked_zero_count_keeps_the_flags(mnemonic, width, memory):
++    shift = _lift(mnemonic, _shift_ops(width, memory))
++    ran = _run(_source(mnemonic, width, memory, shift))
++    assert ran.returncode == 0, ran.stdout + ran.stderr
++
++
++@pytest.mark.parametrize("mnemonic", _MNEMONICS)
++def test_cl_count_guards_the_snapshot(mnemonic):
++    text = _lift(mnemonic, _shift_ops(4, False))
++    assert "uint32_t _c = ((LO8(ecx)) & 31u);" in text
++    assert re.search(r"if \(_c\) \{ _fa = ", text), text
++    # No unguarded snapshot is left beside the guarded one.
++    assert text.count("_fa = ") == 1, text
++
++
++@pytest.mark.parametrize("mnemonic", _MNEMONICS)
++def test_count_is_read_before_shl_ecx_cl_writes_it(mnemonic):
++    text = _lift(mnemonic, [_reg("ecx"), _reg("cl")])
++    lines = text.splitlines()
++    assert lines[0].startswith("{ uint32_t _c = ((LO8(ecx)) & 31u);"), text
++    write = next(i for i, line in enumerate(lines) if "ecx = " in line
++                 and "_c =" not in line)
++    assert "LO8(ecx)" not in "\n".join(lines[write:]), text
++
++
++@pytest.mark.parametrize("mnemonic", _MNEMONICS)
++def test_immediate_counts_are_unchanged(mnemonic):
++    text = _lift(mnemonic, [_reg("eax"), Operand(type="imm", imm=3)])
++    assert "uint32_t _c" not in text and "if (_c)" not in text
++    assert text.splitlines()[-1].startswith("_fa = "), text
++
++
++@pytest.mark.parametrize("mnemonic", _MNEMONICS)
++def test_negative_control_the_unguarded_snapshot_is_caught(mnemonic):
++    shift = _unguarded(_lift(mnemonic, _shift_ops(4, False)))
++    assert "if (_c) {" not in shift
++    ran = _run(_source(mnemonic, 4, False, shift))
++    assert ran.returncode == 1, ran.stdout + ran.stderr
++    assert " c=0 " in ran.stdout and " c=32 " in ran.stdout, ran.stdout
 diff --git a/tools/recomp/translator.py b/tools/recomp/translator.py
-index b4664f6..2d69d56 100644
+index b4664f6..cd1b014 100644
 --- a/tools/recomp/translator.py
 +++ b/tools/recomp/translator.py
-@@ -487,7 +487,7 @@ def load_label_db(labels_json_path):
+@@ -85,9 +85,12 @@ def _merge_zero_flag(states):
+     inherited as itself -- yet both leave ZF as (eax == 0), which is the whole
+     of what a je or jne there is asking.
+ 
+-    Unlike the CMP/TEST merge above, these reconstruct their operands rather
+-    than reading a snapshot, so the merge only survives when every predecessor
+-    names the same destination register. The name carries the width, so
++    The consumer reads the _fa snapshot every one of these setters publishes,
++    masked to its width, next to its write -- not the destination, which the
++    join block may overwrite before the jcc. The merge still
++    requires every predecessor to name the same destination register: _fa
++    alone would allow a wider merge, but keeping the old rule limits this
++    change, and widening it is a follow-up. The name carries the width, so
+     `dec al` and `sub eax, ecx` do not merge.
+ 
+     The marker is deliberately narrow: only ZF is answerable from it, and
+@@ -487,7 +490,7 @@ def load_label_db(labels_json_path):
  _BACK_EDGE_GOTO_RE = re.compile(r"goto loc_([0-9A-Fa-f]{8});")
  
  
@@ -22912,7 +24295,7 @@ index b4664f6..2d69d56 100644
      """The block's statements with every jump back to the block's start or
      earlier -- a loop's back edge -- calling RECOMP_BACK_EDGE first, the guest
      CPU's quantum check (templates/runtime/recomp_types.h): with the lock on,
-@@ -502,6 +502,11 @@ def _mark_back_edges(bb, stmts):
+@@ -502,6 +505,11 @@ def _mark_back_edges(bb, stmts):
          target = int(m.group(1), 16)
          if target > bb.start:
              return m.group(0)
@@ -22924,7 +24307,7 @@ index b4664f6..2d69d56 100644
          return "{ RECOMP_BACK_EDGE(0x%08Xu); goto loc_%08X; }" % (va, target)
  
      out = None
-@@ -576,6 +581,8 @@ class FunctionTranslator:
+@@ -576,6 +584,8 @@ class FunctionTranslator:
          # The guest CPU's quantum check at every loop back edge
          # (RECOMP_BACK_EDGE), with --back-edge-yield; off, edges stay bare.
          self.back_edge_yield = False
@@ -22933,7 +24316,7 @@ index b4664f6..2d69d56 100644
          # --split-functions: functions over this many lines of C become
          # chunks (function_split.py); 0 leaves every function whole.
          self.split_lines = 0
-@@ -3465,8 +3472,8 @@ class FunctionTranslator:
+@@ -3465,8 +3475,8 @@ class FunctionTranslator:
                                  edge_inits[var] = conds[None]
                              break
  
@@ -22944,7 +24327,7 @@ index b4664f6..2d69d56 100644
  
              first = len(lines)
              for stmt in stmts:
-@@ -3621,7 +3628,7 @@ class BatchTranslator:
+@@ -3621,7 +3631,7 @@ class BatchTranslator:
                   trace_functions=None, force_returns=None,
                   coalesce_json_paths=None, protected_function_starts=None,
                   icall_sites_json_path=None, back_edge_yield=False,
@@ -22953,7 +24336,7 @@ index b4664f6..2d69d56 100644
          """back_edge_yield: RECOMP_BACK_EDGE at every loop back edge
          (--back-edge-yield; off by default). entry_stubs: an unresolved
          target inside a function enters a copy of it (--entry-stubs).
-@@ -3629,6 +3636,7 @@ class BatchTranslator:
+@@ -3629,6 +3639,7 @@ class BatchTranslator:
          chunks (--split-functions; 0, the default, leaves them whole)."""
          self.xbe_path = xbe_path
          self.back_edge_yield = back_edge_yield
@@ -22961,7 +24344,7 @@ index b4664f6..2d69d56 100644
          self.entry_stubs = entry_stubs
          self.split_functions = split_functions
          # Per-site indirect-call targets. A saturated site reached more
-@@ -3691,6 +3699,7 @@ class BatchTranslator:
+@@ -3691,6 +3702,7 @@ class BatchTranslator:
              trace_functions=trace_functions,
              force_returns=force_returns, icall_sites=self.icall_sites)
          self.translator.back_edge_yield = self.back_edge_yield
