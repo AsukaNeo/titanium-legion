@@ -44,7 +44,7 @@ index a47ab74..9ff32ff 100644
  -----------------------------------
  
 diff --git a/src/apu/apu_core.c b/src/apu/apu_core.c
-index 8ae9b20..8930d75 100644
+index e54497f..8036034 100644
 --- a/src/apu/apu_core.c
 +++ b/src/apu/apu_core.c
 @@ -25,6 +25,9 @@
@@ -54,10 +54,10 @@ index 8ae9b20..8930d75 100644
 +#ifdef _WIN32
 +#include <timeapi.h>                         /* [ap4] timeBeginPeriod */
 +#endif
- 
- /* ============================================================
-  * Globals
-@@ -73,10 +76,11 @@ void mcpx_debug_end_frame(void) {}
+ #if defined(__APPLE__)
+ #include <pthread.h>
+ #include <pthread/qos.h>
+@@ -83,10 +86,11 @@ void mcpx_debug_end_frame(void) {}
   * buffer never reported that it had stopped, and a frontend that waits on
   * IDirectSoundBuffer::GetStatus polled forever.
   *
@@ -73,7 +73,7 @@ index 8ae9b20..8930d75 100644
  extern uint32_t g_xbox_image_lo, g_xbox_image_hi;
  extern uint32_t xbox_ContiguousAllocatedBytes(void);
  extern size_t g_xbox_total_ram;
-@@ -92,36 +96,25 @@ static inline uint32_t apu_mapped_ram(void)
+@@ -102,36 +106,25 @@ static inline uint32_t apu_mapped_ram(void)
  uint8_t *mcpx_apu_phys(uint64_t addr)
  {
      uint32_t a = (uint32_t)addr & 0x0FFFFFFFu;
@@ -123,7 +123,7 @@ index 8ae9b20..8930d75 100644
      /* A page the contiguous allocator handed out is the window, even where
       * it overlaps the image's physical range: an image whose BSS runs past
       * 48 MB can have DirectSound's voice array at a window address inside
-@@ -138,24 +131,31 @@ uint8_t *mcpx_apu_phys(uint64_t addr)
+@@ -148,24 +141,31 @@ uint8_t *mcpx_apu_phys(uint64_t addr)
      return g_apu_ram_ptr + (a & 0x03FFFFFFu);
  }
  
@@ -167,7 +167,7 @@ index 8ae9b20..8930d75 100644
      if (xbox_ContiguousPageMap()[a >> 12])
          return "win";
      if (a >= g_xbox_image_lo && a < g_xbox_image_hi)
-@@ -258,6 +258,10 @@ extern APU_TLS uint32_t g_fs_base;
+@@ -268,6 +268,10 @@ extern APU_TLS uint32_t g_fs_base;
   * the holder runs it at its next safe point (xbox_IrqPost). The routine
   * acknowledges by writing ISTS, which drops the line through update_irq. */
  
@@ -178,7 +178,7 @@ index 8ae9b20..8930d75 100644
  /* Push the routine's arguments on g_esp and call it at the device IRQL.
   * Returns what it returned, or -1 with nothing connected. */
  static int apu_call_isr(void)
-@@ -277,6 +281,7 @@ static int apu_call_isr(void)
+@@ -287,6 +291,7 @@ static int apu_call_isr(void)
      g_esp -= 4; *(uint32_t *)(g_apu_ram_ptr + g_esp) = kint;
      g_esp -= 4; *(uint32_t *)(g_apu_ram_ptr + g_esp) = 0xDEADBEEFu;
      { int _irql = xbox_IrqlEnterInterrupt(16); fn(); xbox_IrqlLeaveInterrupt(_irql); }
@@ -186,7 +186,23 @@ index 8ae9b20..8930d75 100644
      {
          static unsigned n;
          if (n++ < 3) {
-@@ -1065,6 +1070,11 @@ static int64_t pace_frames(MCPXAPUState *d, int64_t now_us)
+@@ -437,6 +442,15 @@ void mcpx_apu_write(void *opaque, hwaddr addr, uint64_t val,
+         update_irq(d);
+         qemu_cond_broadcast(&d->cond);
+         break;
++    case NV_PAPU_IEN:
++        /* The line is a level: unmasking a status bit already set raises it
++         * now. Without this a trap latched while it was masked stayed
++         * pending with the line low, and nothing raised it until the next
++         * status change, which a trapped front end never makes: the sound
++         * stopped for good (MechAssault 2). From AntBox a461793 (MIT). */
++        qatomic_set(&d->regs[addr], (uint32_t)val);
++        update_irq(d);
++        break;
+     case NV_PAPU_FECTL:
+     case NV_PAPU_SECTL:
+         qatomic_set(&d->regs[addr], (uint32_t)val);
+@@ -1086,6 +1100,11 @@ static int64_t pace_frames(MCPXAPUState *d, int64_t now_us)
   * first call) restarts from now instead of rendering the backlog in a burst.
   *
   * With pace_frames, pace_frames() above paces instead. */
@@ -198,7 +214,7 @@ index 8ae9b20..8930d75 100644
  int64_t mcpx_apu_pace_step(MCPXAPUState *d, int64_t now_us)
  {
      int64_t ahead_us = 0;
-@@ -1095,6 +1105,12 @@ int64_t mcpx_apu_pace_step(MCPXAPUState *d, int64_t now_us)
+@@ -1116,6 +1135,12 @@ int64_t mcpx_apu_pace_step(MCPXAPUState *d, int64_t now_us)
          d->pace_stalled = false;
      }
  
@@ -211,7 +227,7 @@ index 8ae9b20..8930d75 100644
      if (d->next_frame_time_us == 0 ||
          now_us - d->next_frame_time_us > EP_FRAME_US)
          d->next_frame_time_us = now_us;
-@@ -1250,6 +1266,14 @@ static void apu_irq_stats_line(void)
+@@ -1271,6 +1296,14 @@ static void apu_irq_stats_line(void)
          fprintf(stderr, "[APU-IRQ] traps %u se_frames %u fe-trapped-frames %u underruns %u\n",
                  apu_irq_stats.traps, apu_irq_stats.se_frames,
                  apu_irq_stats.fe_trapped_frames, xa2_underruns());
@@ -226,9 +242,9 @@ index 8ae9b20..8930d75 100644
      s_irq_next_ns = now + 5000000000ull;
  }
  
-@@ -1293,6 +1317,12 @@ static void *mcpx_apu_frame_thread(void *arg)
- {
-     MCPXAPUState *d = MCPX_APU_DEVICE(arg);
+@@ -1325,6 +1358,12 @@ static void *mcpx_apu_frame_thread(void *arg)
+                         " pace waits may run late\n");
+ #endif
      ApuFrameGap gap = { 0 };
 +#ifdef _WIN32
 +    /* [ap4] The pacing waits are a few ms; at the default 15.6 ms timer
@@ -239,7 +255,7 @@ index 8ae9b20..8930d75 100644
      qemu_mutex_lock(&d->lock);
  
      while (!qatomic_read(&d->exiting)) {
-@@ -1431,6 +1461,9 @@ static void *mcpx_apu_frame_thread(void *arg)
+@@ -1463,6 +1502,9 @@ static void *mcpx_apu_frame_thread(void *arg)
      }
  
      qemu_mutex_unlock(&d->lock);
@@ -273,7 +289,7 @@ index 3a3996f..115f6fe 100644
  static inline void stl_le_phys(void *as, hwaddr addr, uint32_t val) {
      (void)as;
 diff --git a/src/apu/apu_vp.c b/src/apu/apu_vp.c
-index c366f49..a1061fb 100644
+index 2f74341..118bc3c 100644
 --- a/src/apu/apu_vp.c
 +++ b/src/apu/apu_vp.c
 @@ -73,6 +73,10 @@ static const struct {
@@ -295,7 +311,7 @@ index c366f49..a1061fb 100644
      set_notify_status(d, v, notifier, NV1BA0_NOTIFICATION_STATUS_DONE_SUCCESS);
  }
  
-@@ -1204,6 +1209,7 @@ static int voice_get_samples(MCPXAPUState *d, uint32_t v, float samples[][2],
+@@ -1275,6 +1280,7 @@ static int voice_get_samples(MCPXAPUState *d, uint32_t v, float samples[][2],
                  d->vp.ssl[v].ssl_index = 0;
                  voice_off(d, (uint16_t)v);
              } else {
@@ -303,7 +319,7 @@ index c366f49..a1061fb 100644
                  set_notify_status(d, v, MCPX_HW_NOTIFIER_SSLA_DONE +
                                    d->vp.ssl[v].ssl_index,
                                    NV1BA0_NOTIFICATION_STATUS_DONE_SUCCESS);
-@@ -1267,7 +1273,7 @@ static int voice_get_samples(MCPXAPUState *d, uint32_t v, float samples[][2],
+@@ -1338,7 +1344,7 @@ static int voice_get_samples(MCPXAPUState *d, uint32_t v, float samples[][2],
                  uint32_t linear_addr = block_index * (uint32_t)block_size;
                  if (stream) {
                      hwaddr addr = segment_offset + linear_addr;
@@ -312,7 +328,7 @@ index c366f49..a1061fb 100644
                             block_size);
                  } else {
                      linear_addr += ba;
-@@ -1276,7 +1282,7 @@ static int voice_get_samples(MCPXAPUState *d, uint32_t v, float samples[][2],
+@@ -1347,7 +1353,7 @@ static int voice_get_samples(MCPXAPUState *d, uint32_t v, float samples[][2],
                          hwaddr addr = get_data_ptr(d->regs[NV_PAPU_VPSGEADDR],
                                                     0xFFFFFFFF, linear_addr);
                          adpcm_block[word_index] =
@@ -321,7 +337,7 @@ index c366f49..a1061fb 100644
                          linear_addr += 4;
                      }
                  }
-@@ -1306,19 +1312,19 @@ static int voice_get_samples(MCPXAPUState *d, uint32_t v, float samples[][2],
+@@ -1377,19 +1383,19 @@ static int voice_get_samples(MCPXAPUState *d, uint32_t v, float samples[][2],
                  float fval;
                  switch (sample_size) {
                  case NV_PAVS_VOICE_CFG_FMT_SAMPLE_SIZE_U8:
@@ -345,7 +361,7 @@ index c366f49..a1061fb 100644
                      fval = int32_to_float(ival);
                      break;
                  default:
-@@ -1354,6 +1360,7 @@ static int voice_get_samples(MCPXAPUState *d, uint32_t v, float samples[][2],
+@@ -1425,6 +1431,7 @@ static int voice_get_samples(MCPXAPUState *d, uint32_t v, float samples[][2],
                      d->vp.ssl[v].count[ssl_index] = 0;
                  d->vp.ssl[v].ssl_index = next_index;
                  d->vp.ssl[v].ssl_seg = 0;
@@ -353,7 +369,7 @@ index c366f49..a1061fb 100644
                  set_notify_status(d, v, MCPX_HW_NOTIFIER_SSLA_DONE + ssl_index,
                                    NV1BA0_NOTIFICATION_STATUS_DONE_SUCCESS);
              }
-@@ -1726,6 +1733,9 @@ static void vp_trace_positions(MCPXAPUState *d)
+@@ -1797,6 +1804,9 @@ static void vp_trace_positions(MCPXAPUState *d)
      }
  }
  
@@ -363,15 +379,15 @@ index c366f49..a1061fb 100644
  void mcpx_apu_vp_frame(MCPXAPUState *d,
                          float mixbins[NUM_MIXBINS][NUM_SAMPLES_PER_FRAME])
  {
-@@ -1743,6 +1753,7 @@ void mcpx_apu_vp_frame(MCPXAPUState *d,
+@@ -1814,6 +1824,7 @@ void mcpx_apu_vp_frame(MCPXAPUState *d,
          next = voice_list_regs[list].next;
  
          d->regs[current] = d->regs[top];
 +        uint32_t seen[(MCPX_HW_MAX_VOICES + 31) / 32] = { 0 };   /* [ap3] */
+         uint16_t prev = 0xFFFF;
  
          for (int i = 0; d->regs[current] != 0xFFFF; i++) {
-             if (i >= MCPX_HW_MAX_VOICES) {
-@@ -1751,6 +1762,20 @@ void mcpx_apu_vp_frame(MCPXAPUState *d,
+@@ -1823,6 +1834,20 @@ void mcpx_apu_vp_frame(MCPXAPUState *d,
              }
  
              uint16_t v = (uint16_t)d->regs[current];
@@ -391,12 +407,12 @@ index c366f49..a1061fb 100644
 +            }
              d->regs[next] = voice_get_mask(d, v, NV_PAVS_VOICE_TAR_PITCH_LINK,
                                 NV_PAVS_VOICE_TAR_PITCH_LINK_NEXT_VOICE_HANDLE);
- 
+             bool idle = !voice_get_mask(d, v, NV_PAVS_VOICE_PAR_STATE,
 diff --git a/src/apu/apu_xaudio2.c b/src/apu/apu_xaudio2.c
-index e725646..23df126 100644
+index b1df825..5fd6b96 100644
 --- a/src/apu/apu_xaudio2.c
 +++ b/src/apu/apu_xaudio2.c
-@@ -66,6 +66,7 @@ static unsigned  g_xa2_underruns;
+@@ -76,6 +76,7 @@ static unsigned  g_xa2_underruns;
  static int       g_xa2_dry;
  static ULONGLONG g_xa2_underrun_logged;
  static int                     g_xa2_initialized = 0;
@@ -404,7 +420,7 @@ index e725646..23df126 100644
  static int                     g_xa2_frames_written = 0;
  
  int xa2_init(void)
-@@ -101,6 +102,7 @@ int xa2_init(void)
+@@ -111,6 +112,7 @@ int xa2_init(void)
          fprintf(stderr, "[XA2] CreateMasteringVoice failed: 0x%08lX\n", hr);
          goto fail;
      }
@@ -412,7 +428,7 @@ index e725646..23df126 100644
  
      wfx.wFormatTag      = WAVE_FORMAT_PCM;
      wfx.nChannels       = XA2_CHANNELS;
-@@ -162,6 +164,14 @@ void xa2_shutdown(void)
+@@ -172,6 +174,14 @@ void xa2_shutdown(void)
      g_xa2_initialized = 0;
  }
  
@@ -1965,7 +1981,7 @@ index 84634eb..d984b13 100644
      # include path that "platform/xbox_winnt.h" resolves against.
      target_link_libraries(xbox_kernel PUBLIC platform kernel32 bcrypt)
 diff --git a/src/kernel/kernel.h b/src/kernel/kernel.h
-index c2616e8..9d19622 100644
+index 1259d2e..1b172e6 100644
 --- a/src/kernel/kernel.h
 +++ b/src/kernel/kernel.h
 @@ -543,6 +543,16 @@ void xbox_kernel_set_ordinal_remap(const unsigned short *map, int count);
@@ -1985,7 +2001,7 @@ index c2616e8..9d19622 100644
  
  /*
   * Character type of a translated host path. The Win32 file APIs take wide
-@@ -811,6 +821,12 @@ int      xbox_GuestCpuOn(void);
+@@ -812,6 +822,12 @@ int      xbox_GuestCpuOn(void);
  void     xbox_GuestCpuReloadConfig(void);       /* tests, after changing the environment */
  void     xbox_GuestCpuJoin(void);
  void     xbox_GuestCpuPart(void);
@@ -1998,7 +2014,7 @@ index c2616e8..9d19622 100644
  int      xbox_GuestCpuHeld(void);
  int      xbox_GuestCpuIsGuestThread(void);
  int      xbox_GuestCpuRelease(int kind, uint32_t where);   /* 1 if it was held */
-@@ -820,6 +836,12 @@ void     xbox_GuestCpuPreempt(uint32_t va); /* RECOMP_BACK_EDGE with the flag se
+@@ -821,6 +837,12 @@ void     xbox_GuestCpuPreempt(uint32_t va); /* RECOMP_BACK_EDGE with the flag se
  int      xbox_GuestCpuEnterCallback(void);      /* 1 when it took the CPU */
  void     xbox_GuestCpuLeaveCallback(int took);
  unsigned long xbox_GuestCpuOwner(void);         /* the holder's tid, 0 when free */
@@ -2011,7 +2027,7 @@ index c2616e8..9d19622 100644
  int      xbox_GuestCpuWaiting(void);            /* threads queued for it */
  /* Read by RECOMP_BACK_EDGE: a waiter has waited its quantum; the holder
   * hands over at its next loop back edge. Only ever accessed atomically: a
-@@ -1282,6 +1304,27 @@ void xbox_log(int level, const char* subsystem, const char* fmt, ...);
+@@ -1287,6 +1309,27 @@ void xbox_log(int level, const char* subsystem, const char* fmt, ...);
   * (port 0x80C0) reports. */
  uint32_t xbox_VblankCount(void);
  
@@ -2040,7 +2056,7 @@ index c2616e8..9d19622 100644
   * in templates/runtime/recomp_types.h for generated code. */
  void xbox_Cpuid(uint32_t leaf, uint32_t subleaf, uint32_t out[4]);
 diff --git a/src/kernel/kernel_bridge.c b/src/kernel/kernel_bridge.c
-index b6e73e0..02f3679 100644
+index 2c61727..6b24103 100644
 --- a/src/kernel/kernel_bridge.c
 +++ b/src/kernel/kernel_bridge.c
 @@ -268,6 +268,38 @@ static void kernel_data_init(void)
@@ -2082,7 +2098,7 @@ index b6e73e0..02f3679 100644
      /* Object-type exports. Each gets a DISTINCT non-zero value rather than 0.
       *
       * They were all zero, which is wrong twice over: a title that null-checks
-@@ -744,12 +776,14 @@ static DWORD WINAPI bridge_thread_main(LPVOID param)
+@@ -759,12 +791,14 @@ static DWORD WINAPI bridge_thread_main(LPVOID param)
      }
      free(s);
  
@@ -2097,7 +2113,7 @@ index b6e73e0..02f3679 100644
      guest_cpu_join();
      bridge_run_thread_inline(fn, ctx1, ctx2);
      guest_cpu_part();
-@@ -769,7 +803,8 @@ static DWORD WINAPI bridge_thread_main(LPVOID param)
+@@ -784,7 +818,8 @@ static DWORD WINAPI bridge_thread_main(LPVOID param)
  
  static HANDLE bridge_spawn_thread(recomp_func_t fn, uint32_t ctx1,
                                    uint32_t ctx2, uint32_t stack_top,
@@ -2107,7 +2123,7 @@ index b6e73e0..02f3679 100644
  {
      struct bridge_thread_start *s = malloc(sizeof(*s));
      HANDLE th;
-@@ -779,7 +814,12 @@ static HANDLE bridge_spawn_thread(recomp_func_t fn, uint32_t ctx1,
+@@ -794,7 +829,12 @@ static HANDLE bridge_spawn_thread(recomp_func_t fn, uint32_t ctx1,
      s->obj_va = obj_va;
      s->tls_size = tls_size;
  
@@ -2121,7 +2137,7 @@ index b6e73e0..02f3679 100644
      if (!th) free(s);
      /* Record the game thread so a host-tick-driven title's watchdog can sample
       * it via xbox_thread_debug_handle. Harmless for default-model titles: they
-@@ -794,13 +834,14 @@ static HANDLE bridge_spawn_thread(recomp_func_t fn, uint32_t ctx1,
+@@ -809,13 +849,14 @@ static HANDLE bridge_spawn_thread(recomp_func_t fn, uint32_t ctx1,
   * of the host thread handle, which is what KeWaitForSingleObject waits on. */
  static HANDLE bridge_spawn_guest_thread(recomp_func_t fn, uint32_t ctx1,
                                          uint32_t ctx2, uint32_t stack_top,
@@ -2138,7 +2154,7 @@ index b6e73e0..02f3679 100644
      if (!th) {
          thobj_unref(obj);   /* the thread's own: it never ran */
      } else {
-@@ -838,14 +879,16 @@ static void bridge_PsCreateSystemThreadEx(void)
+@@ -853,14 +894,16 @@ static void bridge_PsCreateSystemThreadEx(void)
      uint32_t start_context1  = STACK_ARG(5);
      uint32_t start_context2  = STACK_ARG(6);
      uint32_t start_routine   = STACK_ARG(9);
@@ -2157,7 +2173,7 @@ index b6e73e0..02f3679 100644
      fflush(stderr);
  
      /* Write a fake handle to the output pointer */
-@@ -944,7 +987,7 @@ static void bridge_PsCreateSystemThreadEx(void)
+@@ -955,7 +998,7 @@ static void bridge_PsCreateSystemThreadEx(void)
                  } else {
                      bridge_spawn_guest_thread(fn, start_context1, start_context2,
                                                stack_top, xbox_handle_ptr,
@@ -2166,7 +2182,7 @@ index b6e73e0..02f3679 100644
                      fprintf(stderr, "  [KERNEL] PsCreateSystemThreadEx: spawned "
                              "worker 0x%08X (ctx=0x%08X, stack top 0x%08X)\n",
                              start_routine, start_context1, stack_top);
-@@ -1864,6 +1907,53 @@ static void bridge_HalReturnToFirmware(void)
+@@ -1875,6 +1918,53 @@ static void bridge_HalReturnToFirmware(void)
                      waited);
      }
  
@@ -2220,7 +2236,7 @@ index b6e73e0..02f3679 100644
      xbox_HalReturnToFirmware(routine);
  }
  
-@@ -2020,7 +2110,128 @@ static HANDLE ke_guest_event_prepare(uint32_t guest_va, int *type)
+@@ -2031,7 +2121,128 @@ static HANDLE ke_guest_event_prepare(uint32_t guest_va, int *type)
      return h;
  }
  
@@ -2350,7 +2366,7 @@ index b6e73e0..02f3679 100644
  static void bridge_KeSetEvent(void)
  {
      uint32_t guest_va = STACK_ARG(0);
-@@ -2042,6 +2253,16 @@ static void bridge_KeSetEvent(void)
+@@ -2053,6 +2264,16 @@ static void bridge_KeSetEvent(void)
          }
      }
      h = ke_shadow_lookup(guest_va);
@@ -2367,7 +2383,7 @@ index b6e73e0..02f3679 100644
      if (!h)
          h = bridge_resolve_handle(guest_va);
      if (!h)
-@@ -2053,6 +2274,24 @@ static void bridge_KeSetEvent(void)
+@@ -2064,6 +2285,24 @@ static void bridge_KeSetEvent(void)
  }
  
  /* ── KeWaitForSingleObject (ordinal 159) ─────────────────── */
@@ -2392,7 +2408,7 @@ index b6e73e0..02f3679 100644
  static void bridge_KeWaitForSingleObject(void)
  {
      uint32_t object = STACK_ARG(0);
-@@ -2073,11 +2312,19 @@ static void bridge_KeWaitForSingleObject(void)
+@@ -2084,11 +2323,19 @@ static void bridge_KeWaitForSingleObject(void)
                  (BOOLEAN)alertable, XBOX_TO_NATIVE(timeout_ptr));
              if (g_eax == 0 && type == 1)               /* synchronization: consumed */
                  BRIDGE_MEM32(object + 4) = 0;
@@ -2412,7 +2428,7 @@ index b6e73e0..02f3679 100644
      if (!h)
          h = bridge_resolve_handle(object);
      if (!h)
-@@ -2086,6 +2333,7 @@ static void bridge_KeWaitForSingleObject(void)
+@@ -2097,6 +2344,7 @@ static void bridge_KeWaitForSingleObject(void)
      g_eax = (uint32_t)xbox_KeWaitForSingleObject(
          h, wait_reason, wait_mode,
          (BOOLEAN)alertable, XBOX_TO_NATIVE(timeout_ptr));
@@ -2420,7 +2436,7 @@ index b6e73e0..02f3679 100644
  }
  
  /* ── NtWaitForSingleObject (ordinal 233) ─────────────────── */
-@@ -2445,6 +2693,8 @@ static void bridge_AvSetDisplayMode(void)
+@@ -2456,6 +2704,8 @@ static void bridge_AvSetDisplayMode(void)
           * correctly a few megabytes away. */
          if (fb_va && fb_va < XBOX_CONTIG_SIZE)
              fb_va = XBOX_CONTIG_BASE + fb_va;
@@ -2429,7 +2445,7 @@ index b6e73e0..02f3679 100644
  
          xbox_FramebufferWindowSet(fb_va, pitch);
          xbox_FramebufferWindowStart();
-@@ -2546,6 +2796,11 @@ static void bridge_HalReadSMCTrayState(void)
+@@ -2557,6 +2807,11 @@ static void bridge_HalReadSMCTrayState(void)
   *
   * Returns 1 if the routine was found and called.
   */
@@ -2441,7 +2457,7 @@ index b6e73e0..02f3679 100644
  static int kernel_run_dpc(uint32_t dpc_va, uint32_t arg1, uint32_t arg2)
  {
      uint32_t routine, context;
-@@ -2557,6 +2812,8 @@ static int kernel_run_dpc(uint32_t dpc_va, uint32_t arg1, uint32_t arg2)
+@@ -2568,6 +2823,8 @@ static int kernel_run_dpc(uint32_t dpc_va, uint32_t arg1, uint32_t arg2)
      context = BRIDGE_MEM32(dpc_va + 16);
      if (!routine)
          return 0;
@@ -2450,7 +2466,7 @@ index b6e73e0..02f3679 100644
  
      fn = recomp_lookup(routine);
      if (!fn) fn = recomp_lookup_manual(routine);
-@@ -2598,6 +2855,9 @@ static int kernel_run_dpc(uint32_t dpc_va, uint32_t arg1, uint32_t arg2)
+@@ -2609,6 +2866,9 @@ static int kernel_run_dpc(uint32_t dpc_va, uint32_t arg1, uint32_t arg2)
   * The lock is the one-CPU gate the device models deliver ISRs under (one
   * for all interrupts, not the interrupt object's own).
   */
@@ -2460,7 +2476,7 @@ index b6e73e0..02f3679 100644
  static void bridge_KeSynchronizeExecution(void)
  {
      uint32_t routine = STACK_ARG(1);
-@@ -2632,7 +2892,10 @@ static void bridge_KeSynchronizeExecution(void)
+@@ -2643,7 +2903,10 @@ static void bridge_KeSynchronizeExecution(void)
      xbox_DispatchGateEnter();
      {
          int took = xbox_GuestCpuEnterCallback();
@@ -2472,7 +2488,7 @@ index b6e73e0..02f3679 100644
          xbox_GuestCpuLeaveCallback(took);
      }
      xbox_DispatchGateLeave();
-@@ -2812,19 +3075,34 @@ static int kernel_call_isr(uint32_t vector)
+@@ -2823,19 +3086,34 @@ static int kernel_call_isr(uint32_t vector)
   * bit 24 to say the PCRTC block is the source. Without those the handler looks,
   * finds nothing, and correctly declines.
   *
@@ -2511,7 +2527,7 @@ index b6e73e0..02f3679 100644
  
  /* Milliseconds on the performance counter, for the vblank schedule, the
   * kernel timers and the vblank ack wait. GetTickCount64 is not good enough
-@@ -3064,256 +3342,118 @@ static int kernel_vblank_mode(void)
+@@ -3078,174 +3356,67 @@ static int kernel_vblank_mode(void)
  /* The one vblank count. The tick increments it directly, the 60 Hz
   * schedule through kernel_vblank_count; only one of the two ever runs. */
  static volatile LONG g_vblank_total;
@@ -2526,8 +2542,7 @@ index b6e73e0..02f3679 100644
 - * should read ~10000 ms. Also the shortest and longest gap between two, by
 - * the performance counter rather than the clock the schedule runs on. */
 -static void kernel_vblank_count(long long now)
-+static int vblank_enabled(void)
- {
+-{
 -    static unsigned long long total;
 -    static long long last_ms;
 -    static LARGE_INTEGER qf, qlast;
@@ -2598,7 +2613,8 @@ index b6e73e0..02f3679 100644
 -/* The holder's run of a posted vblank: kernel_hal.c has put it on a worker
 - * stack at the device IRQL. */
 -static void kernel_vblank_on_holder(void)
--{
++static int vblank_enabled(void)
+ {
 -    kernel_vblank_deliver();
 -}
 -
@@ -2614,21 +2630,6 @@ index b6e73e0..02f3679 100644
 - * within minutes of boot. */
 -int xbox_VblankRaiseBits(volatile uint32_t *pcrtc_intr, volatile uint32_t *pmc_intr,
 -                         volatile uint32_t *pmc_intr_en, volatile LONG *tick_busy)
--{
--    /* Interlocked read: the enable is the holder's ISR and DPC writing. */
--    if (!InterlockedCompareExchange((volatile LONG *)pmc_intr_en, 0, 0)) {
--        InterlockedOr((volatile LONG *)pmc_intr, (LONG)NV2A_PMC_INTR_PCRTC);
--        return 0;
--    }
--    InterlockedExchange(tick_busy, 1);
--    InterlockedOr((volatile LONG *)pcrtc_intr, (LONG)NV2A_PCRTC_INTR_VBLANK);
--    InterlockedOr((volatile LONG *)pmc_intr, (LONG)NV2A_PMC_INTR_PCRTC);
--    return 1;
--}
--
--/* Raise one vblank: the PCRTC and PMC bits, then the ISR, then the ack
-- * watch. */
--static void kernel_vblank_raise(void)
 +    static int enabled = -1;
 +    if (enabled < 0)
 +        enabled = getenv("RECOMP_VBLANK") != NULL;
@@ -2654,6 +2655,40 @@ index b6e73e0..02f3679 100644
 +
 +static LONGLONG vblank_due_in(void)     /* counter ticks until the next vblank */
  {
+-    /* Interlocked read: the enable is the holder's ISR and DPC writing. */
+-    if (!InterlockedCompareExchange((volatile LONG *)pmc_intr_en, 0, 0)) {
+-        InterlockedOr((volatile LONG *)pmc_intr, (LONG)NV2A_PMC_INTR_PCRTC);
+-        return 0;
++    LARGE_INTEGER now;
++    QueryPerformanceCounter(&now);
++    if (!s_vbl_period) {
++        /* RECOMP_VBLANK_HZ: the guest's vblank rate (default 60, the
++         * console's). A title that times its frames by the clock rather
++         * than by vblanks runs more frames a second at a higher rate. */
++        const char *hz_env = getenv("RECOMP_VBLANK_HZ");
++        int hz = hz_env ? atoi(hz_env) : 60;
++        if (hz < 30 || hz > 360)
++            hz = 60;
++        QueryPerformanceFrequency(&s_vbl_freq);
++        s_vbl_period = s_vbl_freq.QuadPart / hz;
++        s_vbl_next = now.QuadPart + s_vbl_period;
++        {
++            const char *sync = getenv("RECOMP_VBLANK_SYNC");
++            if (sync && *sync == '1')
++                vsync_start();
++        }
+     }
+-    InterlockedExchange(tick_busy, 1);
+-    InterlockedOr((volatile LONG *)pcrtc_intr, (LONG)NV2A_PCRTC_INTR_VBLANK);
+-    InterlockedOr((volatile LONG *)pmc_intr, (LONG)NV2A_PMC_INTR_PCRTC);
+-    return 1;
++    return s_vbl_next - now.QuadPart;
+ }
+ 
+-/* Raise one vblank: the PCRTC and PMC bits, then the ISR, then the ack
+- * watch. */
+-static void kernel_vblank_raise(void)
+-{
 -    if (!xbox_GetConnectedInterrupt(NV2A_VECTOR))
 -        return;
 -    xbox_IrqSetHandler(XBOX_IRQ_VBLANK, kernel_vblank_on_holder);
@@ -2707,28 +2742,21 @@ index b6e73e0..02f3679 100644
 -    }
 -    default:
 -        break;                          /* the holder runs it */
-+    LARGE_INTEGER now;
-+    QueryPerformanceCounter(&now);
-+    if (!s_vbl_period) {
-+        /* RECOMP_VBLANK_HZ: the guest's vblank rate (default 60, the
-+         * console's). A title that times its frames by the clock rather
-+         * than by vblanks runs more frames a second at a higher rate. */
-+        const char *hz_env = getenv("RECOMP_VBLANK_HZ");
-+        int hz = hz_env ? atoi(hz_env) : 60;
-+        if (hz < 30 || hz > 360)
-+            hz = 60;
-+        QueryPerformanceFrequency(&s_vbl_freq);
-+        s_vbl_period = s_vbl_freq.QuadPart / hz;
-+        s_vbl_next = now.QuadPart + s_vbl_period;
-+        {
-+            const char *sync = getenv("RECOMP_VBLANK_SYNC");
-+            if (sync && *sync == '1')
-+                vsync_start();
-+        }
-     }
-+    return s_vbl_next - now.QuadPart;
- }
+-    }
+-}
++/* [si1] Write-1-to-clear interrupt status, emulated while the timer thread
++ * delivers an interrupt. Set in kernel_irq_traps_arm and nv2a_irq_veh below. */
++static volatile int s_irq_w1c;           /* the traps are armed and a delivery is on */
++static volatile uint32_t s_pgraph_pending, s_pcrtc_pending;
++static void nv2a_intr_publish(void);
  
+ /* A software-method trap (xbox_Nv2aPgraphRaise) latched in PGRAPH: the
+  * GPU thread asks, and the timer thread, which has a guest stack and a TIB,
+@@ -3295,88 +3466,56 @@ static void kernel_gpu_trap_tick(void)
+         break;
+     }
+ }
+-
 -/* Vblank N is due at t0 + N * 1000 / 60 ms: an absolute schedule, so the
 - * rate is 60 Hz however coarse the timer thread's sleep. It used to be
 - * "now + 16" checked on a 10 ms tick, which fired every 20 ms -- 50 Hz -- and
@@ -2751,12 +2779,7 @@ index b6e73e0..02f3679 100644
 -    static uint64_t t0_ns, count;
 -    static int started;
 -    uint64_t due;
-+/* [si1] Write-1-to-clear interrupt status, emulated while the timer thread
-+ * delivers an interrupt. Set in kernel_irq_traps_arm and nv2a_irq_veh below. */
-+static volatile int s_irq_w1c;           /* the traps are armed and a delivery is on */
-+static volatile uint32_t s_pgraph_pending, s_pcrtc_pending;
-+static void nv2a_intr_publish(void);
- 
+-
 -    *next_due_ns = 0;
 -    if (kernel_vblank_mode() != XBOX_VBLANK_PACED)
 -        return 0;
@@ -2856,7 +2879,7 @@ index b6e73e0..02f3679 100644
          if (n++ < 3)
              fprintf(stderr, "  [NV2A] vblank -> ISR %s\n",
                      claimed < 0 ? "not callable" :
-@@ -3369,6 +3509,450 @@ static int kernel_drain_dpcs(int *ran)
+@@ -3432,6 +3571,450 @@ static int kernel_drain_dpcs(int *ran)
      }
  }
  
@@ -3307,7 +3330,7 @@ index b6e73e0..02f3679 100644
  /* The timer thread's drain, for tests/irq_progress: the timer thread itself
   * cannot start without a title's TLS image for its TIB. */
  int xbox_DpcDrainTimer(int *ran)
-@@ -3397,9 +3981,122 @@ int xbox_DpcDrainHere(void)
+@@ -3460,9 +4043,122 @@ int xbox_DpcDrainHere(void)
   * VOID KeInitializeDpc(PKDPC Dpc, PKDEFERRED_ROUTINE DeferredRoutine,
   *                       PVOID DeferredContext)
   *
@@ -3432,7 +3455,7 @@ index b6e73e0..02f3679 100644
  static void bridge_KeInitializeDpc(void)
  {
      uint32_t dpc_va = STACK_ARG(0);
-@@ -3410,18 +4107,19 @@ static void bridge_KeInitializeDpc(void)
+@@ -3473,18 +4169,19 @@ static void bridge_KeInitializeDpc(void)
       * makes this memset write through NULL inside the bridge. The export
       * returns void, so refusing is doing nothing -- which is what the real
       * kernel does with an object it cannot write. */
@@ -3455,7 +3478,7 @@ index b6e73e0..02f3679 100644
      g_eax = 0;
  }
  
-@@ -3635,9 +4333,19 @@ static int kernel_timer_paced(void)
+@@ -3698,9 +4395,19 @@ static int kernel_timer_paced(void)
  {
      static int paced = -1;
  
@@ -3478,7 +3501,7 @@ index b6e73e0..02f3679 100644
      return paced;
  }
  
-@@ -3716,6 +4424,13 @@ static int kernel_fire_timers(long long now, long long *next_due_ms)
+@@ -3779,6 +4486,13 @@ static int kernel_fire_timers(long long now, long long *next_due_ms)
   * vblank or the 10 ms tick, and the title's vblank callback, which runs in
   * such a DPC, came up to 10 ms late -- the flip landed late with it. Now the
   * next pass comes within 1 ms while DPCs wait on the gate. */
@@ -3492,7 +3515,7 @@ index b6e73e0..02f3679 100644
  static void kernel_timer_loop_ns(void)
  {
      const uint64_t ms = 1000000u;
-@@ -3784,6 +4499,7 @@ static DWORD WINAPI kernel_timer_thread(LPVOID unused)
+@@ -3848,6 +4562,7 @@ static DWORD WINAPI kernel_timer_thread(LPVOID unused)
          }
          g_fs_base = tib;
      }
@@ -3500,18 +3523,20 @@ index b6e73e0..02f3679 100644
  
      if (!kernel_timer_paced()) {
          /* Neither the 60 Hz vblank nor the gate: the 10 ms tick, the
-@@ -3793,10 +4509,14 @@ static DWORD WINAPI kernel_timer_thread(LPVOID unused)
+@@ -3857,11 +4572,15 @@ static DWORD WINAPI kernel_timer_thread(LPVOID unused)
              long long timer_due;
              int ran;
  
 -            Sleep(10);
 -            kernel_vblank_tick();  /* the GPU's frame clock */
+-            kernel_gpu_trap_tick();
 -            kernel_drain_dpcs(&ran);
 -            kernel_fire_timers(kernel_timer_clock_ms(), &timer_due);
 +            s_tt_tid = GetCurrentThreadId();                   /* [tt1] */
 +            s_tt_phase = 1; kernel_timer_wait();   /* the next vblank, a posted GPU method, or 10 ms */
 +            s_tt_phase = 2; nv2a_irq_begin();
 +            s_tt_phase = 3; kernel_vblank_tick();  /* the GPU's frame clock */
++            kernel_gpu_trap_tick();                /* RECOMP_PGRAPH_TRAP=1 only (v0.19.0 #377) */
 +            s_tt_phase = 4; kernel_drain_dpcs(&ran);   /* deferred work, before due timers */
 +            s_tt_phase = 5; nv2a_service_software_method();
 +            s_tt_phase = 6; nv2a_irq_end();
@@ -3519,7 +3544,7 @@ index b6e73e0..02f3679 100644
          }
      }
  
-@@ -4118,6 +4838,9 @@ static HANDLE bridge_resolve_handle(uint32_t token)
+@@ -4183,6 +4902,9 @@ static HANDLE bridge_resolve_handle(uint32_t token)
      return (HANDLE)(uintptr_t)token;
  }
  
@@ -3529,7 +3554,7 @@ index b6e73e0..02f3679 100644
  static HANDLE bridge_take_handle(uint32_t token)
  {
      if ((token & 0xFF000000u) == BRIDGE_HANDLE_TAG) {
-@@ -4840,6 +5563,21 @@ static void bridge_NtWriteFile(void)
+@@ -4922,6 +5644,21 @@ static void bridge_NtWriteFile(void)
      }
      g_eax = (uint32_t)xbox_NtWriteFile(handle, NULL, NULL, NULL, &ios,
                  XBOX_TO_NATIVE(buffer_va), length, poff);
@@ -3551,7 +3576,7 @@ index b6e73e0..02f3679 100644
      bridge_write_iostatus(iostatus, ios.Status, (uint32_t)ios.Information);
      bridge_complete_file_io(STACK_ARG(1), STACK_ARG(2), STACK_ARG(3),
                              iostatus);
-@@ -5028,25 +5766,84 @@ static void bridge_NtQueryDirectoryFile(void)
+@@ -5110,25 +5847,84 @@ static void bridge_NtQueryDirectoryFile(void)
      bridge_write_iostatus(ios_va, ios.Status, (uint32_t)ios.Information);
  }
  
@@ -3640,7 +3665,7 @@ index b6e73e0..02f3679 100644
      if (retlen_va) BRIDGE_MEM32(retlen_va) = (uint32_t)len;
  
      /* Say so when the buffer could not be filled.
-@@ -5595,10 +6392,12 @@ static void bridge_KeQueryBasePriorityThread(void)
+@@ -5677,10 +6473,12 @@ static void bridge_KeQueryBasePriorityThread(void)
      g_eax = h ? (uint32_t)xbox_KeQueryBasePriorityThread(h) : 0;
  }
  
@@ -3655,7 +3680,7 @@ index b6e73e0..02f3679 100644
  }
  
  /* ── KeStallExecutionProcessor (ordinal 151, 1 arg) */
-@@ -8503,6 +9302,8 @@ static void bridge_KePulseEvent(void)
+@@ -8539,6 +9337,8 @@ static void bridge_KePulseEvent(void)
          }
      }
      h = ke_shadow_lookup(guest_va);
@@ -3664,7 +3689,7 @@ index b6e73e0..02f3679 100644
      if (!h)
          h = XBOX_TO_NATIVE(guest_va);
      if (h)
-@@ -8571,6 +9372,14 @@ static void bridge_KeResetEvent(void)
+@@ -8607,6 +9407,14 @@ static void bridge_KeResetEvent(void)
          }
      }
      h = ke_shadow_lookup(guest_va);
@@ -3679,7 +3704,7 @@ index b6e73e0..02f3679 100644
      if (!h)
          h = XBOX_TO_NATIVE(guest_va);
      if (h)
-@@ -8586,9 +9395,11 @@ static void bridge_KeResumeThread(void)
+@@ -8622,9 +9430,11 @@ static void bridge_KeResumeThread(void)
      if (!hThread)
          hThread = XBOX_TO_NATIVE(STACK_ARG(0));
  
@@ -3694,7 +3719,7 @@ index b6e73e0..02f3679 100644
          g_eax = 0;
  }
  
-@@ -8599,9 +9410,11 @@ static void bridge_KeSuspendThread(void)
+@@ -8635,9 +9445,11 @@ static void bridge_KeSuspendThread(void)
      if (!hThread)
          hThread = XBOX_TO_NATIVE(STACK_ARG(0));
  
@@ -3709,7 +3734,7 @@ index b6e73e0..02f3679 100644
          g_eax = 0;
  }
  
-@@ -8803,6 +9616,16 @@ static void bridge_KeSetEventBoostPriority(void)
+@@ -8839,6 +9651,16 @@ static void bridge_KeSetEventBoostPriority(void)
      (void)increment;
  
      h = ke_shadow_lookup(guest_va);
@@ -3726,7 +3751,7 @@ index b6e73e0..02f3679 100644
      if (!h)
          h = XBOX_TO_NATIVE(guest_va);
      if (h)
-@@ -8820,11 +9643,11 @@ static void bridge_KeSetPriorityProcess(void)
+@@ -8856,11 +9678,11 @@ static void bridge_KeSetPriorityProcess(void)
  }
  
  /* --- KeSetPriorityThread (ordinal 148, 2 args = 8 bytes) --- */
@@ -3741,8 +3766,8 @@ index b6e73e0..02f3679 100644
  }
  
  /* --- KeTestAlertThread (ordinal 155, 1 arg = 4 bytes) --- */
-@@ -9330,7 +10153,7 @@ static void bridge_PsCreateSystemThread(void)
-                     bridge_run_thread_inline(fn, start_context1, start_context2);
+@@ -9366,7 +10188,7 @@ static void bridge_PsCreateSystemThread(void)
+                     bridge_no_thread_stack("PsCreateSystemThread", start_routine);
                  } else {
                      bridge_spawn_guest_thread(fn, start_context1, start_context2,
 -                                              stack_top, xbox_handle_ptr, 0);
@@ -3750,7 +3775,7 @@ index b6e73e0..02f3679 100644
                  }
              }
          } else {
-@@ -10933,6 +11756,8 @@ static void kernel_thunk_dispatch_body(void)
+@@ -10969,6 +11791,8 @@ static void kernel_thunk_dispatch_body(void)
          DWORD now = GetTickCount();
          if (last_summary_tick == 0) last_summary_tick = now;
          if (now - last_summary_tick >= 2000 && g_kernel_call_count > 200) {
@@ -3759,7 +3784,7 @@ index b6e73e0..02f3679 100644
              fprintf(stderr, "  [KERNEL] summary: %lld total calls, latest ordinal %u (slot %d) esp=0x%08X\n",
                      g_kernel_call_count, ordinal, slot, g_esp);
              /* And which ones, ranked. "Latest" names whatever the sample
-@@ -11139,6 +11964,151 @@ void xbox_kernel_set_ordinal_remap(const unsigned short *map, int count)
+@@ -11175,6 +11999,151 @@ void xbox_kernel_set_ordinal_remap(const unsigned short *map, int count)
      g_ordinal_remap_count = count;
  }
  
@@ -3911,7 +3936,7 @@ index b6e73e0..02f3679 100644
  void xbox_kernel_bridge_init(void)
  {
      int i;
-@@ -11152,6 +12122,8 @@ void xbox_kernel_bridge_init(void)
+@@ -11188,6 +12157,8 @@ void xbox_kernel_bridge_init(void)
       * other thread. */
      xbox_DpcMarkGuestThread();
      guest_cpu_join();
@@ -3920,7 +3945,7 @@ index b6e73e0..02f3679 100644
      fprintf(stderr, "  Kernel thunk bridge: resolving %d entries at 0x%08X\n",
              g_thunk_table_count, g_thunk_table_base);
  
-@@ -11285,3 +12257,17 @@ void xbox_kernel_bridge_init(void)
+@@ -11321,3 +12292,17 @@ void xbox_kernel_bridge_init(void)
              KERNEL_VA_BASE, KERNEL_VA_BASE + (resolved - 1) * 4);
  
  }
@@ -3939,7 +3964,7 @@ index b6e73e0..02f3679 100644
 +    fprintf(stderr, "\n"); fflush(stderr);
 +}
 diff --git a/src/kernel/kernel_file.c b/src/kernel/kernel_file.c
-index e9d974c..d773f40 100644
+index 398ae5e..aa35c1b 100644
 --- a/src/kernel/kernel_file.c
 +++ b/src/kernel/kernel_file.c
 @@ -203,9 +203,12 @@ static DWORD xbox_share_to_win32(ULONG Share)
@@ -3958,23 +3983,29 @@ index e9d974c..d773f40 100644
  #define FATX_PENDING_MAX 64
  static HANDLE s_overwrite_pending[FATX_PENDING_MAX];
  static SRWLOCK s_overwrite_lock = SRWLOCK_INIT;
-@@ -403,8 +406,13 @@ NTSTATUS __stdcall xbox_NtCreateFile(
-         if (cache_volume && h != INVALID_HANDLE_VALUE)
+@@ -404,13 +407,14 @@ NTSTATUS __stdcall xbox_NtCreateFile(
              cache_vol_mark(h);
      } else {
--        if (CreateOptions & XBOX_FILE_NO_INTERMEDIATE_BUFFERING)
+         DWORD access = xbox_access_to_win32(DesiredAccess);
+-        /* Read-only opens go through the host cache even when the title asks
+-         * for no buffering: reads are synchronous here, and a title that holds
+-         * a lock across an async stream read otherwise waits out every disk
+-         * stall; read-ahead hides most of them. Writers keep no buffering. */
+-        if ((CreateOptions & XBOX_FILE_NO_INTERMEDIATE_BUFFERING)
+-            && (access & (GENERIC_WRITE | GENERIC_ALL | FILE_WRITE_DATA | FILE_APPEND_DATA)))
 -            flags_and_attrs |= FILE_FLAG_NO_BUFFERING;
 +        /* XBOX_FILE_NO_INTERMEDIATE_BUFFERING is not passed on as
-+         * FILE_FLAG_NO_BUFFERING. A title sizes its unbuffered reads for the
-+         * Xbox's 512-byte sectors, and Windows then wants offset, length and
-+         * buffer aligned to the host drive's sector: on a drive with
-+         * 4096-byte logical sectors nearly every read failed (THPS 2X
-+         * Recompiled #22, fixed the same way in its toolkit, eee350c). The
-+         * host's cache costs nothing here. */
++         * FILE_FLAG_NO_BUFFERING, for reads or writes. A title sizes its
++         * unbuffered I/O for the Xbox's 512-byte sectors, and Windows then
++         * wants offset, length and buffer aligned to the host drive's sector:
++         * on a drive with 4096-byte logical sectors nearly every read failed
++         * (THPS 2X Recompiled #22, fixed the same way in its toolkit,
++         * eee350c), and a save would too. Upstream v0.19.0 (#366) keeps it
++         * for writers; we keep it for nobody. */
          if (FileAttributes & XBOX_FILE_ATTRIBUTE_READONLY)
              flags_and_attrs |= FILE_ATTRIBUTE_READONLY;
-         DWORD access = xbox_access_to_win32(DesiredAccess);
-@@ -529,10 +537,19 @@ NTSTATUS __stdcall xbox_NtWriteFile(
+         WIN32_FILE_ATTRIBUTE_DATA fad;
+@@ -534,10 +538,19 @@ NTSTATUS __stdcall xbox_NtWriteFile(
      OVERLAPPED ov;
      (void)ApcRoutine; (void)ApcContext;
  
@@ -3995,7 +4026,7 @@ index e9d974c..d773f40 100644
      if (ByteOffset && ByteOffset->QuadPart >= 0) {
          memset(&ov, 0, sizeof(ov));
          ov.Offset = ByteOffset->LowPart;
-@@ -541,6 +558,18 @@ NTSTATUS __stdcall xbox_NtWriteFile(
+@@ -546,6 +559,18 @@ NTSTATUS __stdcall xbox_NtWriteFile(
      } else {
          result = WriteFile(FileHandle, Buffer, Length, &bytes_written, NULL);
      }
@@ -4321,7 +4352,7 @@ index 299dd69..893aebe 100644
           * and KeReleaseSpinLock included, while the caller still holds the
           * one-CPU gate; a hand-off there queues the gate holder behind
 diff --git a/src/kernel/kernel_hal.c b/src/kernel/kernel_hal.c
-index 45d548c..736cef3 100644
+index 38aeeaf..f6e62d9 100644
 --- a/src/kernel/kernel_hal.c
 +++ b/src/kernel/kernel_hal.c
 @@ -57,6 +57,404 @@ extern RECOMP_TLS uint32_t g_fs_base;
@@ -5066,7 +5097,7 @@ index b23dcb9..8e1d909 100644
          return TRUE;
      }
 diff --git a/src/kernel/kernel_rtl.c b/src/kernel/kernel_rtl.c
-index a9853dd..fa1a614 100644
+index 79a2715..da33642 100644
 --- a/src/kernel/kernel_rtl.c
 +++ b/src/kernel/kernel_rtl.c
 @@ -203,8 +203,19 @@ typedef struct {
@@ -5249,15 +5280,15 @@ index a9853dd..fa1a614 100644
      }
      return found;
  }
-@@ -651,6 +756,7 @@ VOID __stdcall xbox_RtlEnterCriticalSection(PRTL_CRITICAL_SECTION CriticalSectio
-     crt_lock_trace("take", CriticalSection);
+@@ -667,6 +772,7 @@ VOID __stdcall xbox_RtlEnterCriticalSection(PRTL_CRITICAL_SECTION CriticalSectio
+     cs_watch("take", CriticalSection);
      if (TryEnterCriticalSection(cs)) {
          xbox_cs_note_owner(cs);
 +        xbox_cs_done(cs);
          return;
      }
      if (InterlockedIncrement(&g_cs_contention_reports) <= 16) {
-@@ -687,6 +793,7 @@ VOID __stdcall xbox_RtlEnterCriticalSection(PRTL_CRITICAL_SECTION CriticalSectio
+@@ -703,6 +809,7 @@ VOID __stdcall xbox_RtlEnterCriticalSection(PRTL_CRITICAL_SECTION CriticalSectio
      xbox_GuestCpuBlocked();
      EnterCriticalSection(cs);
      xbox_cs_note_owner(cs);
@@ -5265,15 +5296,15 @@ index a9853dd..fa1a614 100644
      if (g_cs_contention_reports <= 16) {
          fprintf(stderr, "  [CS] thread %lu acquired 0x%08X\n",
                  GetCurrentThreadId(),
-@@ -726,6 +833,7 @@ VOID __stdcall xbox_RtlLeaveCriticalSection(PRTL_CRITICAL_SECTION CriticalSectio
-         crt_lock_trace("drop", CriticalSection);
+@@ -794,6 +901,7 @@ VOID __stdcall xbox_RtlLeaveCriticalSection(PRTL_CRITICAL_SECTION CriticalSectio
+         cs_watch("drop", CriticalSection);
          xbox_cs_clear_owner(cs);
          LeaveCriticalSection(cs);
 +        xbox_cs_done(cs);
      }
      }
  }
-@@ -745,7 +853,11 @@ VOID __stdcall xbox_RtlInitializeCriticalSection(PRTL_CRITICAL_SECTION CriticalS
+@@ -814,7 +922,11 @@ VOID __stdcall xbox_RtlInitializeCriticalSection(PRTL_CRITICAL_SECTION CriticalS
      }
      /* Creating the shadow here is not required -- Enter does it -- but doing
       * it now keeps the first Enter off the exclusive path. */
@@ -5326,7 +5357,7 @@ index e92e47c..f4f4aa3 100644
      if (prev == (DWORD)-1) {
          xbox_log(XBOX_LOG_ERROR, XBOX_LOG_THREAD,
 diff --git a/src/kernel/kernel_xbox.c b/src/kernel/kernel_xbox.c
-index 41d8c21..d1dbb20 100644
+index c2aece7..a2b9fb1 100644
 --- a/src/kernel/kernel_xbox.c
 +++ b/src/kernel/kernel_xbox.c
 @@ -74,13 +74,17 @@ XBOX_ANSI_STRING xbox_XeImageFileName = {
@@ -10340,7 +10371,7 @@ index 0000000..b5ae42b
 +#endif
 \ No newline at end of file
 diff --git a/src/kernel/nv2a_pb_exec.c b/src/kernel/nv2a_pb_exec.c
-index 57e8f8e..7728f6a 100644
+index fa82d87..7481d65 100644
 --- a/src/kernel/nv2a_pb_exec.c
 +++ b/src/kernel/nv2a_pb_exec.c
 @@ -32,12 +32,6 @@
@@ -10732,9 +10763,20 @@ index 57e8f8e..7728f6a 100644
      return sc < 0 ? 0u : (sc >= n ? size - 1 : c);   /* clamp, and the rest */
  }
  
-@@ -1157,6 +1202,79 @@ static uint32_t linear_twin(uint32_t fmt)
+@@ -1145,7 +1190,6 @@ static uint32_t linear_twin(uint32_t fmt)
+ {
+     switch (fmt) {
+     case 0x00: return 0x13;                /* L8        -> LIN_L8        */
+-    case 0x01: return 0x1B;                /* AY8       -> LIN_AY8       */
+     case 0x02: return 0x10;                /* A1R5G5B5  -> LIN_A1R5G5B5  */
+     case 0x03: return 0x1C;                /* X1R5G5B5  -> LIN_X1R5G5B5  */
+     case 0x04: return 0x1D;                /* A4R4G4B4  -> LIN_A4R4G4B4  */
+@@ -1157,9 +1201,80 @@ static uint32_t linear_twin(uint32_t fmt)
+     }
  }
  
+-static int zbuf_word(uint32_t addr, uint32_t x, uint32_t y, uint32_t *word);
+-
  /* Sample texel (u, v) of stage texture `t`; `face` offsets a cube map. */
 +/* [dxt2] Whole-block DXT decode: endpoints and alpha table once, 16 texels.
 + * Bit-exact with d3d8_dxt_decode_texel. Kept out of line so sample_tex's
@@ -10812,7 +10854,7 @@ index 57e8f8e..7728f6a 100644
  static int sample_tex(const Texture *t, uint32_t face_offset,
                        uint32_t u, uint32_t v, uint32_t *argb)
  {
-@@ -1166,16 +1284,6 @@ static int sample_tex(const Texture *t, uint32_t face_offset,
+@@ -1169,27 +1284,10 @@ static int sample_tex(const Texture *t, uint32_t face_offset,
  
      if (!t->valid)
          return 0;
@@ -10829,7 +10871,18 @@ index 57e8f8e..7728f6a 100644
      u = wrap_coord(u, t->width,  t->addr_u);
      v = wrap_coord(v, t->height, t->addr_v);
  
-@@ -1200,10 +1308,8 @@ static int sample_tex(const Texture *t, uint32_t face_offset,
+     fmt = t->color;
+-    /* A D24S8 depth buffer read as a linear 32-bit colour texture, as a title
+-     * copies its shadow map: its depths are on the host, not in guest memory. */
+-    if ((fmt == 0x12 || fmt == 0x1E) && !face_offset && zbuf_word(base, u, v, argb)) {
+-        if (fmt == 0x1E)                            /* LIN_X8R8G8B8 */
+-            *argb |= 0xFF000000u;
+-        return 1;
+-    }
+     if (d3d8_format_dxt_block_bytes(fmt)) {
+         /* Decoded blocks, direct-mapped by address. Every texel of a DXT
+          * texture decodes its whole 4x4 block, and bilinear reads four
+@@ -1210,10 +1308,8 @@ static int sample_tex(const Texture *t, uint32_t face_offset,
          if (cache[slot].key != key || cache[slot].fmt != fmt
              || cache[slot].raw[0] != raw[0] || cache[slot].raw[1] != raw[1]) {
              uint32_t i;
@@ -10842,7 +10895,17 @@ index 57e8f8e..7728f6a 100644
              cache[slot].key = key;
              cache[slot].fmt = fmt;
              cache[slot].raw[0] = raw[0];
-@@ -1428,25 +1534,10 @@ static void dump_texture_bmp(uint32_t seq)
+@@ -1317,9 +1413,6 @@ static int sample_tex(const Texture *t, uint32_t face_offset,
+     case 0x1F:                                      /* LIN_A8 */
+         *argb = ((uint32_t)p[u] << 24) | 0x00FFFFFFu;
+         return 1;
+-    case 0x1B:                                      /* LIN_AY8: one byte, all four */
+-        *argb = (uint32_t)p[u] * 0x01010101u;
+-        return 1;
+ 
+     /* 4:2:2 packed YUV, two texels per four bytes.
+      *
+@@ -1441,25 +1534,10 @@ static void dump_texture_bmp(uint32_t seq)
   * playback rate. */
  static uint8_t *s_surface;          /* host address of surface row 0 */
  
@@ -10868,7 +10931,7 @@ index 57e8f8e..7728f6a 100644
      if (surface_hits_image(base, (s_gpu.clip_y + s_gpu.clip_h) * s_gpu.pitch))
          return 0;
      s_surface = (uint8_t *)mem + base;
-@@ -1487,22 +1578,16 @@ static void blend_factor(uint32_t f, const float s[4], const float d[4],
+@@ -1500,22 +1578,16 @@ static void blend_factor(uint32_t f, const float s[4], const float d[4],
  static void put_pixel(uint8_t *mem, uint32_t bpp, int x, int y, uint32_t argb)
  {
      uint8_t *row;
@@ -10892,7 +10955,7 @@ index 57e8f8e..7728f6a 100644
  
      /* Blending, with the GL factor set and equations the NV2A takes.
       *
-@@ -1516,9 +1601,9 @@ static void put_pixel(uint8_t *mem, uint32_t bpp, int x, int y, uint32_t argb)
+@@ -1529,9 +1601,9 @@ static void put_pixel(uint8_t *mem, uint32_t bpp, int x, int y, uint32_t argb)
          float sc[4], dc[4], sf[4], df[4], out[4];
          int k;
          if (bpp == 4) {
@@ -10904,7 +10967,7 @@ index 57e8f8e..7728f6a 100644
              dst = 0xFF000000u | ((t & 0xF800u) << 8) | ((t & 0x07E0u) << 5)
                  | ((t & 0x001Fu) << 3);
          }
-@@ -1551,131 +1636,22 @@ static void put_pixel(uint8_t *mem, uint32_t bpp, int x, int y, uint32_t argb)
+@@ -1564,131 +1636,22 @@ static void put_pixel(uint8_t *mem, uint32_t bpp, int x, int y, uint32_t argb)
          if (keep == 0xFFFFFFFFu)
              return;
          if (bpp == 4) {
@@ -11040,7 +11103,7 @@ index 57e8f8e..7728f6a 100644
  /* Half-space fill. Barycentric edge functions rather than scanline slopes:
   * the same test decides both windings, so a title that emits clockwise
   * triangles does not silently render nothing. */
-@@ -1688,9 +1664,6 @@ static void raster_triangle(const float a[2], const float b[2],
+@@ -1701,9 +1664,6 @@ static void raster_triangle(const float a[2], const float b[2],
      float area;
      int minx, maxx, miny, maxy, x, y;
      int textured = uv && s_gpu.texs[0].valid;
@@ -11050,7 +11113,7 @@ index 57e8f8e..7728f6a 100644
  
      if (bpp != 4 && bpp != 2)
          return;
-@@ -1699,12 +1672,6 @@ static void raster_triangle(const float a[2], const float b[2],
+@@ -1712,12 +1672,6 @@ static void raster_triangle(const float a[2], const float b[2],
      if (area == 0.0f)
          return;                            /* degenerate */
  
@@ -11063,7 +11126,7 @@ index 57e8f8e..7728f6a 100644
      /* Where this batch writes. The same check the per-pixel path made, made
       * once: a surface address landing on the title's own image is no safer
       * one pixel at a time than 4.9 MB at once. */
-@@ -1745,21 +1712,6 @@ static void raster_triangle(const float a[2], const float b[2],
+@@ -1758,21 +1712,6 @@ static void raster_triangle(const float a[2], const float b[2],
                  uint32_t texel;
                  float su = (w1 * uv[0][0] + w2 * uv[1][0] + w0 * uv[2][0]) / area;
                  float sv = (w1 * uv[0][1] + w2 * uv[1][1] + w0 * uv[2][1]) / area;
@@ -11085,7 +11148,40 @@ index 57e8f8e..7728f6a 100644
                  if (su < 0.0f) su = 0.0f;
                  if (sv < 0.0f) sv = 0.0f;
                  if (sample_texture((uint32_t)su, (uint32_t)sv, &texel)) {
-@@ -1915,22 +1867,6 @@ static int batch_is_ffp(void)
+@@ -1897,14 +1836,16 @@ static uint32_t vertex_color(uint32_t index)
+  * fixed-function batch shares the program path's near-plane clipping,
+  * texturing, combiners and depth buffer.
+  *
+- * ponytail: of the texture-coordinate generation no linear modes (the stream's
+- * coordinates stay), no fog coordinate, no specular, no point sprites. */
++ * ponytail: no texture-coordinate generation or texture matrices (texture
++ * coordinates are taken from the attribute streams as they are), no fog
++ * coordinate, no specular, no point sprites. */
+ 
+-/* Is this batch transformed by the fixed-function unit? Where its vertices
+- * come from (arrays, INLINE_ARRAY, SET_VERTEX) makes no difference. */
++/* Is this batch transformed by the fixed-function unit? Inline-array batches
++ * are left to the screen-space path, as they were before. */
+ static int batch_is_ffp(void)
+ {
+-    return s_gpu.composite_set && (s_gpu.xf_mode & 3) != 2;
++    return s_gpu.composite_set && (s_gpu.xf_mode & 3) != 2
++        && !s_gpu.inline_active;
+ }
+ 
+ /* Fixed-function vertex lighting (SET_LIGHTING_ENABLE).
+@@ -1918,9 +1859,7 @@ static int batch_is_ffp(void)
+  * emission + material ambient * global ambient into SCENE_AMBIENT_COLOR, so
+  * the hardware sum is simply
+  *   colour = scene_ambient + sum_i atten_i * (ambient_i + diffuse_i * max(0, N.L_i))
+- * with alpha from SET_MATERIAL_ALPHA. With emission or ambient taken from the
+- * vertex, D3D puts what its colour is multiplied by into SET_MATERIAL_EMISSION
+- * instead: 1, or the global ambient. Everything is in eye space.
++ * with alpha from SET_MATERIAL_ALPHA. Everything is in eye space.
+  *
+  * ponytail: normals go through the model-view matrix itself rather than the
+  * inverse transpose (exact for rotations and uniform scale), no specular, no
+@@ -1928,22 +1867,6 @@ static int batch_is_ffp(void)
   * wrong rather than dark. */
  #define NV_LIGHTS 8
  
@@ -11108,7 +11204,200 @@ index 57e8f8e..7728f6a 100644
  /* RECOMP_FFP_FLIP_NORMALS: a compatibility option, off by default. See
   * lit_color(). */
  static int ffp_flip_normals(void)
-@@ -2324,24 +2260,44 @@ static float *zbuf_current(int create)
+@@ -1959,7 +1882,7 @@ static int lit_color(uint32_t index, float out[4])
+ {
+     const float *mv = (const float *)&s_reg[0x0480 / 4];
+     float pos[4], nrm[4], vc[4], e[3], n[3], len;
+-    uint32_t mask = s_reg[0x03BC / 4], colmat = s_reg[0x0298 / 4], from;
++    uint32_t mask = s_reg[0x03BC / 4], colmat = s_reg[0x0298 / 4];
+     int i, have_vc;
+ 
+     if (!s_reg[0x0314 / 4] || !s_gpu.attr[2].size)
+@@ -1996,16 +1919,6 @@ static int lit_color(uint32_t index, float out[4])
+     }
+ 
+     out[0] = reg_f(0x0A10); out[1] = reg_f(0x0A14); out[2] = reg_f(0x0A18);
+-    /* COLOR_MATERIAL, emission (bits 0-1) and ambient (2-3): 1 is the vertex's
+-     * diffuse colour, 2 its specular one. */
+-    from = (colmat >> 2) & 3 ? (colmat >> 2) & 3 : colmat & 3;
+-    if (from) {
+-        float c[4];
+-
+-        if (from == 1 ? have_vc : fetch_attr(&s_gpu.attr[4], index, c))
+-            for (i = 0; i < 3; i++)
+-                out[i] += reg_f(0x03A8u + 4 * (uint32_t)i) * (from == 1 ? vc[i] : c[i]);
+-    }
+     for (i = 0; i < NV_LIGHTS; i++) {
+         uint32_t kind = (mask >> (2 * i)) & 3, b = 0x1000 + (uint32_t)i * 0x80;
+         float l[3], att = 1.0f, ndl, amb[3], dif[3];
+@@ -2045,77 +1958,6 @@ static int lit_color(uint32_t index, float out[4])
+     return 1;
+ }
+ 
+-#define TEXGEN_SPHERE      0x2402u
+-#define TEXGEN_NORMAL      0x8511u
+-#define TEXGEN_REFLECTION  0x8512u
+-
+-/* SET_TEXGEN_S, T and R, which take OpenGL's values: what the normal and the
+- * view direction in eye space make of a coordinate, in place of the stream's.
+- *
+- * ponytail: always the local viewer (SET_TEXGEN_VIEW_MODEL). */
+-static void texture_generation(uint32_t index, Nv2aVshOutput *out)
+-{
+-    const float *mv = (const float *)&s_reg[0x0480 / 4];
+-    const float *inv = (const float *)&s_reg[0x0580 / 4];    /* the normals' matrix */
+-    float n[3] = { 0 }, r[3] = { 0 }, s[3] = { 0 };
+-    uint32_t st, i, known = 0;
+-
+-    for (st = 0; st < 4; st++) {
+-        const uint32_t *mode = &s_reg[(0x03C0 + 16 * st) / 4];
+-
+-        for (i = 0; i < 3; i++) {
+-            if (mode[i] != TEXGEN_NORMAL && mode[i] != TEXGEN_REFLECTION
+-                && (mode[i] != TEXGEN_SPHERE || i == 2))
+-                continue;
+-            if (!known) {
+-                float pos[4], nrm[4], u[3], len, d;
+-                int k;
+-
+-                if (!fetch_attr(&s_gpu.attr[0], index, pos)
+-                    || !fetch_attr(&s_gpu.attr[2], index, nrm))
+-                    return;
+-                for (k = 0; k < 3; k++) {
+-                    u[k] = mv[4 * k] * pos[0] + mv[4 * k + 1] * pos[1]
+-                         + mv[4 * k + 2] * pos[2] + mv[4 * k + 3] * pos[3];
+-                    n[k] = inv[4 * k] * nrm[0] + inv[4 * k + 1] * nrm[1]
+-                         + inv[4 * k + 2] * nrm[2];
+-                }
+-                len = sqrtf(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+-                if (s_reg[0x03A4 / 4] && len > 1e-8f)    /* SET_NORMALIZATION_ENABLE */
+-                    for (k = 0; k < 3; k++)
+-                        n[k] /= len;
+-                len = sqrtf(u[0] * u[0] + u[1] * u[1] + u[2] * u[2]);
+-                if (len > 1e-8f)
+-                    for (k = 0; k < 3; k++)
+-                        u[k] /= len;
+-                d = 2.0f * (n[0] * u[0] + n[1] * u[1] + n[2] * u[2]);
+-                for (k = 0; k < 3; k++)
+-                    r[k] = u[k] - d * n[k];
+-                len = 2.0f * sqrtf(r[0] * r[0] + r[1] * r[1] + (r[2] + 1.0f) * (r[2] + 1.0f));
+-                for (k = 0; k < 2; k++)
+-                    s[k] = (len > 1e-8f ? r[k] / len : 0.0f) + 0.5f;
+-                known = 1;
+-            }
+-            out->tex[st][i] = mode[i] == TEXGEN_NORMAL ? n[i]
+-                            : mode[i] == TEXGEN_REFLECTION ? r[i] : s[i];
+-        }
+-    }
+-}
+-
+-/* SET_TEXTURE_MATRIX_ENABLE and SET_TEXTURE_MATRIX, laid out as the composite. */
+-static void texture_matrix(uint32_t st, float tc[4])
+-{
+-    uint32_t at = 0x06C0 + 64 * st, i;
+-    float in[4];
+-
+-    if (!s_reg[(0x0420 + 4 * st) / 4])
+-        return;
+-    memcpy(in, tc, sizeof in);
+-    for (i = 0; i < 4; i++)
+-        tc[i] = reg_f(at + 16 * i) * in[0] + reg_f(at + 16 * i + 4) * in[1]
+-              + reg_f(at + 16 * i + 8) * in[2] + reg_f(at + 16 * i + 12) * in[3];
+-}
+-
+ /* One fixed-function vertex, in the shape a vertex program produces. */
+ static int ffp_vertex(uint32_t index, Nv2aVshOutput *out)
+ {
+@@ -2137,19 +1979,10 @@ static int ffp_vertex(uint32_t index, Nv2aVshOutput *out)
+     if (fabsf(w) <= 1e-6f)
+         return 0;
+ 
+-    /* Divided as D3D's vertex programs end (RCC of w, then a MAD with the
+-     * offset), not by w: a title may draw a light over a fixed-function pass
+-     * with a program and a depth test of EQUAL, and a quotient differs from
+-     * the program's product in the last bit at a part of the pixels. */
+     memset(out, 0, sizeof *out);
+-    {
+-        float r = nv2a_vsh_rcc(w);
+-
+-        for (i = 0; i < 3; i++)
+-            out->pos[i] = clip[i] * r + off[i];
+-    }
+-    out->pos[0] *= s_gpu.aa_sx;
+-    out->pos[1] *= s_gpu.aa_sy;
++    out->pos[0] = (clip[0] / w + off[0]) * s_gpu.aa_sx;
++    out->pos[1] = (clip[1] / w + off[1]) * s_gpu.aa_sy;
++    out->pos[2] = clip[2] / w + off[2];
+     out->pos[3] = w;
+ 
+     if (!lit_color(index, c) && !fetch_attr(color_attr(), index, c))
+@@ -2160,9 +1993,6 @@ static int ffp_vertex(uint32_t index, Nv2aVshOutput *out)
+     fetch_attr(texcoord_attr(), index, out->tex[0]);
+     for (st = 1; st < 4; st++)
+         fetch_attr(&s_gpu.attr[9 + st], index, out->tex[st]);
+-    texture_generation(index, out);
+-    for (st = 0; st < 4; st++)
+-        texture_matrix(st, out->tex[st]);
+     return 1;
+ }
+ 
+@@ -2396,46 +2226,10 @@ static void raster_indexed(uint32_t i0, uint32_t i1, uint32_t i2, uint32_t argb)
+  * the title does reads it back, so a float buffer per zeta offset is enough. */
+ #define NV_ZBUF_W 1280   /* 640x480 at 2x2 anti-aliasing */
+ #define NV_ZBUF_H 1024
+-static struct { uint32_t offset, addr, bits; float *z; } s_zbufs[4];
++static struct { uint32_t offset; float *z; } s_zbufs[4];
+ static int s_ftrace;            /* frame trace: 0 idle, 2 tracing, 3 done */
+ static int s_zbuf_next;
+ 
+-/* The depth at (x, y) of the depth buffer at `addr` (resolved), and its bits,
+- * if the rasteriser has one there: a title reading its depth buffer as a
+- * texture reads it here, not in guest memory. */
+-static int zbuf_read(uint32_t addr, uint32_t x, uint32_t y, float *z, uint32_t *bits)
+-{
+-    int i;
+-
+-    if (x >= NV_ZBUF_W || y >= NV_ZBUF_H)
+-        return 0;
+-    for (i = 0; i < 4; i++)
+-        if (s_zbufs[i].z && s_zbufs[i].addr == addr) {
+-            *z = s_zbufs[i].z[(size_t)y * NV_ZBUF_W + x];
+-            *bits = s_zbufs[i].bits;
+-            return 1;
+-        }
+-    return 0;
+-}
+-
+-/* Texel (x, y) of a 32-bit colour texture at `addr` when that is a D24S8
+- * depth buffer: the word the hardware keeps, depth in the top 24 bits. The
+- * stencil is not kept, so its byte reads 0. */
+-static int zbuf_word(uint32_t addr, uint32_t x, uint32_t y, uint32_t *word)
+-{
+-    float z;
+-    uint32_t bits;
+-
+-    if (!zbuf_read(addr, x, y, &z, &bits) || bits != 24)
+-        return 0;
+-    /* Rounded before it is clamped: 16777215 + 0.5 is 16777216 in a float,
+-     * which shifts out of the word and reads as the nearest depth. */
+-    z = rintf(z);
+-    z = z < 0.0f ? 0.0f : (z > 16777215.0f ? 16777215.0f : z);
+-    *word = (uint32_t)z << 8;
+-    return 1;
+-}
+-
+ static float zclear_value(void)
+ {
+     /* Zeta format in SURFACE_FORMAT bits 4-7: 1 is Z16, 2 is Z24S8. */
+@@ -2460,32 +2254,50 @@ static float *zbuf_current(int create)
+     if (!s_zbufs[i].z)
+         return NULL;
+     s_zbufs[i].offset = s_gpu.zeta_offset;
+-    s_zbufs[i].addr = dma_resolve(s_gpu.zeta_offset);   /* once, not per texel */
+-    s_zbufs[i].bits = ((s_gpu.format >> 4) & 0xF) == 1 ? 16 : 24;   /* Z16, else Z24S8 */
+     for (k = 0; k < (size_t)NV_ZBUF_W * NV_ZBUF_H; k++)
+         s_zbufs[i].z[k] = 3.4e38f;
+     return s_zbufs[i].z;
  }
  
  static void zbuf_clear(void)
@@ -11163,7 +11452,7 @@ index 57e8f8e..7728f6a 100644
      default:    return 1;
      }
  }
-@@ -2399,75 +2355,83 @@ static uint32_t tex_face_stride(const Texture *t)
+@@ -2543,75 +2355,83 @@ static uint32_t tex_face_stride(const Texture *t)
      return (total + 127u) & ~127u;
  }
  
@@ -11300,8 +11589,96 @@ index 57e8f8e..7728f6a 100644
          return;
      }
      if (sample_tex(t, face, (uint32_t)(int32_t)floorf(u),
-@@ -2479,8 +2443,7 @@ static void rc_texel(const Texture *t, uint32_t face, float u, float v,
+@@ -2621,96 +2441,9 @@ static void rc_texel(const Texture *t, uint32_t face, float u, float v,
+         out[0] = out[1] = out[2] = out[3] = 1.0f;
+ }
  
+-/* Bits of depth in a texture of a depth buffer's format (D24S8, D16, swizzled
+- * or linear), 0 for any other format. Float depths are not read. */
+-static uint32_t depth_texel_bits(uint32_t fmt)
+-{
+-    switch (fmt) {
+-    case 0x2A: case 0x2E: return 24;              /* D24S8, LIN_D24S8 */
+-    case 0x2C: case 0x30: return 16;              /* D16, LIN_D16     */
+-    default:              return 0;
+-    }
+-}
+-
+-/* The depth at texel (u, v) of a depth texture. A title samples the depth
+- * buffer it drew (shadow maps): the rasteriser keeps that one on the host,
+- * not in guest memory, so it is read from there when the texture's address is
+- * a depth buffer's; otherwise from the texture's own memory. */
+-static float depth_texel(const Texture *t, int32_t u, int32_t v, uint32_t bits)
+-{
+-    const uint8_t *mem = (const uint8_t *)xbox_GetMemoryOffset();
+-    uint32_t bpp = bits == 24 ? 4 : 2, word = 0;  /* D24S8: depth and stencil in a word */
+-
+-    if (t->border_color
+-        && ((t->addr_u == 4 && (u < 0 || u >= (int32_t)t->width))
+-         || (t->addr_v == 4 && (v < 0 || v >= (int32_t)t->height))))
+-        word = t->border;
+-    else {
+-        uint32_t x = wrap_coord((uint32_t)u, t->width, t->addr_u);
+-        uint32_t y = wrap_coord((uint32_t)v, t->height, t->addr_v), zbits;
+-        float z;
+-        if (zbuf_read(t->offset, x, y, &z, &zbits))
+-            return z;
+-        if (d3d8_format_is_swizzled(t->color))
+-            memcpy(&word, mem + t->offset
+-                   + (size_t)swizzle_offset(x, y, t->width, t->height) * bpp, bpp);
+-        else
+-            memcpy(&word, mem + t->offset + (size_t)y * t->pitch + (size_t)x * bpp, bpp);
+-    }
+-    return bits == 24 ? (float)(word >> 8) : (float)(word & 0xFFFFu);
+-}
+-
+-/* SET_SHADOW_COMPARE_FUNC: does the coordinate compare so with the depth? */
+-static float shadow_compared(float ref, float z)
+-{
+-    switch (s_reg[0x1E6C / 4] & 7) {
+-    case 0:  return 0.0f;
+-    case 1:  return ref >  z ? 1.0f : 0.0f;
+-    case 2:  return ref == z ? 1.0f : 0.0f;
+-    case 3:  return ref >= z ? 1.0f : 0.0f;
+-    case 4:  return ref <  z ? 1.0f : 0.0f;
+-    case 5:  return ref != z ? 1.0f : 0.0f;
+-    case 6:  return ref <= z ? 1.0f : 0.0f;
+-    default: return 1.0f;
+-    }
+-}
+-
+-/* A depth texture sampled at (u, v) with r = `ref`, both divided by q: how
+- * many of the texels pass the compare, all four channels alike. With a
+- * linear filter, the four around the point weighted as a bilinear tap. */
+-static void rc_shadow(const Texture *t, float u, float v, float ref,
+-                      uint32_t bits, float out[4])
+-{
+-    float most = bits == 24 ? 16777215.0f : 65535.0f, r;
+-    int j;
+-
+-    if (tex_size_from_format(t->color)) {
+-        u *= (float)t->width;
+-        v *= (float)t->height;
+-    }
+-    ref = ref < 0.0f ? 0.0f : (ref > most ? most : ref);
+-    if (((t->filter >> 24) & 0xF) == 1) {         /* MAG nearest */
+-        r = shadow_compared(ref, depth_texel(t, (int32_t)floorf(u),
+-                                             (int32_t)floorf(v), bits));
+-    } else {
+-        float fu = u - 0.5f, fv = v - 0.5f;
+-        int32_t iu = (int32_t)floorf(fu), iv = (int32_t)floorf(fv);
+-        float wu = fu - (float)iu, wv = fv - (float)iv;
+-        float p00 = shadow_compared(ref, depth_texel(t, iu,     iv,     bits));
+-        float p10 = shadow_compared(ref, depth_texel(t, iu + 1, iv,     bits));
+-        float p01 = shadow_compared(ref, depth_texel(t, iu,     iv + 1, bits));
+-        float p11 = shadow_compared(ref, depth_texel(t, iu + 1, iv + 1, bits));
+-        r = (p00 * (1.0f - wu) + p10 * wu) * (1.0f - wv)
+-          + (p01 * (1.0f - wu) + p11 * wu) * wv;
+-    }
+-    for (j = 0; j < 4; j++)
+-        out[j] = r;
+-}
+-
  /* What texture stage `st` contributes, by its SHADER_STAGE_PROGRAM mode
   * (xemu psh.c). Returns 0 when a clip-plane stage kills the pixel. */
 -static int rc_stage_fetch(int st, const float c[4], const float *cx,
@@ -11310,10 +11687,14 @@ index 57e8f8e..7728f6a 100644
  {
      const Texture *t = &s_gpu.texs[st];
      uint32_t mode = (s_gpu.rc.stage_program >> (st * 5)) & 0x1F, j;
-@@ -2491,22 +2454,14 @@ static int rc_stage_fetch(int st, const float c[4], const float *cx,
+@@ -2721,26 +2454,14 @@ static int rc_stage_fetch(int st, const float c[4], const float *cx,
          out[0] = out[1] = out[2] = 0.0f; out[3] = 1.0f;
          return 1;
      case 1: case 2:                               /* PROJECT2D / 3D */
+-        if (depth_texel_bits(t->color) && t->valid) {
+-            rc_shadow(t, c[0] / q, c[1] / q, c[2] / q, depth_texel_bits(t->color), out);
+-            return 1;
+-        }
 -        if (cx && cy) {                           /* neighbours: the gradient */
 -            float qx = cx[3] != 0.0f ? cx[3] : 1.0f, qy = cy[3] != 0.0f ? cy[3] : 1.0f;
 -            float u = c[0] / q, v = c[1] / q;
@@ -11335,7 +11716,7 @@ index 57e8f8e..7728f6a 100644
              return 1;
          }
          if (ax >= ay && ax >= az) {
-@@ -2519,7 +2474,7 @@ static int rc_stage_fetch(int st, const float c[4], const float *cx,
+@@ -2753,7 +2474,7 @@ static int rc_stage_fetch(int st, const float c[4], const float *cx,
          if (ma == 0.0f)
              ma = 1.0f;
          rc_texel(t, face * tex_face_stride(t), (sc / ma + 1.0f) * 0.5f,
@@ -11344,13 +11725,16 @@ index 57e8f8e..7728f6a 100644
          return 1;
      }
      case 4:                                       /* PASSTHRU */
-@@ -2597,54 +2552,86 @@ typedef struct {
+@@ -2831,57 +2552,86 @@ typedef struct {
      const Nv2aVshOutput *va, *vb, *vc;
      const float *a, *b, *c;
      float iw[3], uv[3][2], stc[3][4][4], vfog[3], fogc[4], inv_area;
 -    float dl[3][2];                  /* d(l0,l1,l2)/dx and /dy, for texel gradients */
+-    float zlo, zhi;                  /* the corners' depth range */
+-    float zmax;                      /* largest depth the zeta format holds */
      float *zb;
      int minx, maxx, miny, maxy, use_rc, textured;
+-    float zoff;                      /* polygon offset; stays in [0, zmax] */
 +    float zofs;                         /* [zf2] */
  } XfTri;
  
@@ -11461,20 +11845,43 @@ index 57e8f8e..7728f6a 100644
      for (y = y0; y < T->maxy; y += step) {
          for (x = T->minx; x < T->maxx; x++) {
              float px = (float)x + 0.5f, py = (float)y + 0.5f;
-@@ -2658,7 +2645,7 @@ static void xf_rows(const XfTri *T, int y0, int step, XfCount *cnt)
+@@ -2895,20 +2645,7 @@ static void xf_rows(const XfTri *T, int y0, int step, XfCount *cnt)
                  continue;
              /* w1 is opposite a, w2 opposite b, w0 opposite c. */
              l0 = w1 * T->inv_area; l1 = w2 * T->inv_area; l2 = w0 * T->inv_area;
 -            z = l0 * a[2] + l1 * b[2] + l2 * c[2];
+-            /* Interpolated in float, a quad drawn exactly at the far plane
+-             * (z = 0xFFFFFF, as 2D movie backdrops are) rounds to 0x1000000
+-             * in scattered pixels and then fails LEQUAL against the cleared
+-             * buffer: vertical streaks through every movie. Interpolation
+-             * can never leave the corners' own range, so clamp to that, not
+-             * to the zeta range: a triangle wholly beyond the far plane must
+-             * still fail the test against a cleared buffer. */
+-            if (z > T->zhi) z = T->zhi;
+-            else if (z < T->zlo) z = T->zlo;
+-            if (T->zoff != 0.0f) {        /* polygon offset, see raster_xf_triangle */
+-                z += T->zoff;
+-                z = z < 0.0f ? 0.0f : (z > T->zmax ? T->zmax : z);
+-            }
 +            z = l0 * a[2] + l1 * b[2] + l2 * c[2] + T->zofs;
              {
                  float *zp = T->zb ? &T->zb[(size_t)y * NV_ZBUF_W + x] : NULL;
                  int shade = (s_gpu.color_mask & 0x01010101u) || s_gpu.alpha_test;
-@@ -2674,7 +2661,15 @@ static void xf_rows(const XfTri *T, int y0, int step, XfCount *cnt)
+@@ -2921,21 +2658,24 @@ static void xf_rows(const XfTri *T, int y0, int step, XfCount *cnt)
+                 }
+                 argb = 0;
+                 if (shade) {
+-                    /* Colours and fog as the texture coordinates: across the
+-                     * triangle in the eye's space, weighted by 1 / w. Linear on
+-                     * the screen, a triangle whose near corners lie far off
+-                     * the surface takes the far corner's colour alone. */
+-                    float m0 = l0 * T->iw[0], m1 = l1 * T->iw[1], m2 = l2 * T->iw[2];
+-                    pw = m0 + m1 + m2;
                      for (k = 0; k < 4; k++)
-                         col[k] = l0 * va->d0[k] + l1 * vb->d0[k] + l2 * vc->d0[k];
-                     pw = l0 * T->iw[0] + l1 * T->iw[1] + l2 * T->iw[2];
+-                        col[k] = (m0 * va->d0[k] + m1 * vb->d0[k] + m2 * vc->d0[k]) / pw;
 -                    if (T->use_rc) {
++                        col[k] = l0 * va->d0[k] + l1 * vb->d0[k] + l2 * vc->d0[k];
++                    pw = l0 * T->iw[0] + l1 * T->iw[1] + l2 * T->iw[2];
 +                    if (s_dbg_shade < 0) {                  /* [sh1] */
 +                        const char *e = getenv("RECOMP_DBG_SHADE");
 +                        s_dbg_shade = e ? atoi(e) : 0;
@@ -11487,7 +11894,15 @@ index 57e8f8e..7728f6a 100644
                          float d1[4], fog[4], t[4][4], out[4], tc[4];
                          int st, j, keep = 1;
                          for (k = 0; k < 4; k++)
-@@ -2690,16 +2685,8 @@ static void xf_rows(const XfTri *T, int y0, int step, XfCount *cnt)
+-                            d1[k] = (m0 * va->d1[k] + m1 * vb->d1[k] + m2 * vc->d1[k]) / pw;
++                            d1[k] = l0 * va->d1[k] + l1 * vb->d1[k] + l2 * vc->d1[k];
+                         fog[0] = T->fogc[0]; fog[1] = T->fogc[1]; fog[2] = T->fogc[2];
+-                        fog[3] = (m0 * T->vfog[0] + m1 * T->vfog[1] + m2 * T->vfog[2]) / pw;
++                        fog[3] = l0 * T->vfog[0] + l1 * T->vfog[1] + l2 * T->vfog[2];
+                         for (st = 0; st < 4 && keep; st++) {
+                             if (!((s_gpu.rc.stage_program >> (st * 5)) & 0x1F)) {
+                                 t[st][0] = t[st][1] = t[st][2] = 0.0f;
+@@ -2945,16 +2685,8 @@ static void xf_rows(const XfTri *T, int y0, int step, XfCount *cnt)
                              for (j = 0; j < 4; j++)
                                  tc[j] = (l0 * T->stc[0][st][j] + l1 * T->stc[1][st][j]
                                         + l2 * T->stc[2][st][j]) / pw;
@@ -11506,7 +11921,7 @@ index 57e8f8e..7728f6a 100644
                          }
                          if (!keep)
                              continue;
-@@ -2715,25 +2702,8 @@ static void xf_rows(const XfTri *T, int y0, int step, XfCount *cnt)
+@@ -2970,25 +2702,8 @@ static void xf_rows(const XfTri *T, int y0, int step, XfCount *cnt)
                              float tu, tv;
                              tu = (l0 * T->uv[0][0] + l1 * T->uv[1][0] + l2 * T->uv[2][0]) / pw;
                              tv = (l0 * T->uv[0][1] + l1 * T->uv[1][1] + l2 * T->uv[2][1]) / pw;
@@ -11534,7 +11949,7 @@ index 57e8f8e..7728f6a 100644
                                  argb = modulate(texel, col);
                          }
                          if (s_gpu.alpha_test
-@@ -2766,46 +2736,57 @@ static void xf_rows(const XfTri *T, int y0, int step, XfCount *cnt)
+@@ -3021,46 +2736,57 @@ static void xf_rows(const XfTri *T, int y0, int step, XfCount *cnt)
   * few cores for the title and the host.
   * ponytail: s_gpu.pixels/pixel_max in put_pixel are unsynchronised stats and
   * may undercount; nothing depends on them. */
@@ -11616,7 +12031,7 @@ index 57e8f8e..7728f6a 100644
              SetEvent(s_pool.done);
      }
      return 0;
-@@ -2824,6 +2805,8 @@ static int raster_pool_size(void)
+@@ -3079,6 +2805,8 @@ static int raster_pool_size(void)
          if (n < 1) n = 1;
          if (n > NV_RASTER_MAX_THREADS) n = NV_RASTER_MAX_THREADS;
          s_pool.n = n;
@@ -11625,7 +12040,7 @@ index 57e8f8e..7728f6a 100644
          if (n > 1) {
              s_pool.done = CreateEventA(NULL, FALSE, FALSE, NULL);
              for (k = 0; k < n - 1; k++) {
-@@ -2836,213 +2819,128 @@ static int raster_pool_size(void)
+@@ -3091,214 +2819,128 @@ static int raster_pool_size(void)
      return s_pool.n;
  }
  
@@ -11637,6 +12052,7 @@ index 57e8f8e..7728f6a 100644
 +    long px = (long)(T->maxx - T->minx) * (T->maxy - T->miny);
  
 -    if (n <= 1 || px < NV_RASTER_MT_MIN_PIXELS) {
+-        s_raster_last_workers = 1;
 -        for (k = 0; k < ntris; k++)
 -            xf_rows(&T[k], T[k].miny, 1, total);
 +    if (n <= 1 || px < NV_RASTER_MT_MIN_PIXELS || T->maxy - T->miny < n) {
@@ -11928,7 +12344,22 @@ index 57e8f8e..7728f6a 100644
  }
  
  static void raster_xf_triangle(const Nv2aVshOutput *va, const Nv2aVshOutput *vb,
-@@ -3138,15 +3036,37 @@ static void raster_xf_triangle(const Nv2aVshOutput *va, const Nv2aVshOutput *vb,
+@@ -3319,14 +2961,11 @@ static void raster_xf_triangle(const Nv2aVshOutput *va, const Nv2aVshOutput *vb,
+     T.bpp = surface_bpp();
+     T.textured = s_gpu.texs[0].valid && !s_xf_no_tex;
+     T.use_rc = s_gpu.rc_seen && !no_rc;
+-    T.zmax = ((s_gpu.format >> 4) & 0xF) == 1 ? 65535.0f : 16777215.0f;
+     T.va = va; T.vb = vb; T.vc = vc;
+ 
+     v[0] = va; v[1] = vb; v[2] = vc;
+     a = va->pos; b = vb->pos; c = vc->pos;
+     T.a = a; T.b = b; T.c = c;
+-    T.zlo = fminf(a[2], fminf(b[2], c[2]));
+-    T.zhi = fmaxf(a[2], fmaxf(b[2], c[2]));
+     if (T.bpp != 4 && T.bpp != 2)
+         return;
+     if (a[3] <= 0.0f || b[3] <= 0.0f || c[3] <= 0.0f) {
+@@ -3397,27 +3036,37 @@ static void raster_xf_triangle(const Nv2aVshOutput *va, const Nv2aVshOutput *vb,
          return;
      }
      s_gpu.xf_drawn++;
@@ -11961,6 +12392,18 @@ index 57e8f8e..7728f6a 100644
 -    T.dl[0][0] = -(c[1] - b[1]) * T.inv_area;  T.dl[0][1] = (c[0] - b[0]) * T.inv_area;
 -    T.dl[1][0] = -(a[1] - c[1]) * T.inv_area;  T.dl[1][1] = (a[0] - c[0]) * T.inv_area;
 -    T.dl[2][0] = -(b[1] - a[1]) * T.inv_area;  T.dl[2][1] = (b[0] - a[0]) * T.inv_area;
+-    /* Polygon offset for filled triangles (shadow maps use it so a surface
+-     * does not shadow itself): SCALE_FACTOR times the steeper of the depth
+-     * slopes per pixel, plus BIAS depth steps. Depth here is in the buffer's
+-     * own units, so one step is 1 for Z16 and Z24 alike. */
+-    if (s_reg[0x0338 / 4] & 1) {             /* SET_POLY_OFFSET_FILL_ENABLE */
+-        double dzdx = T.dl[0][0] * (double)a[2] + T.dl[1][0] * (double)b[2]
+-                    + T.dl[2][0] * (double)c[2];
+-        double dzdy = T.dl[0][1] * (double)a[2] + T.dl[1][1] * (double)b[2]
+-                    + T.dl[2][1] * (double)c[2];
+-        double m = fmax(fabs(dzdx), fabs(dzdy));
+-        T.zoff = (float)(reg_f(0x0384) * m + reg_f(0x0388));  /* SCALE_FACTOR, BIAS */
+-    }
 -
 -    xf_queue_push(&T);
 -    (void)cnt;
@@ -11974,7 +12417,7 @@ index 57e8f8e..7728f6a 100644
      s_gpu.tris_drawn++;
      note_drawn();
  }
-@@ -3161,121 +3081,432 @@ static void raster_xf_triangle(const Nv2aVshOutput *va, const Nv2aVshOutput *vb,
+@@ -3432,124 +3081,432 @@ static void raster_xf_triangle(const Nv2aVshOutput *va, const Nv2aVshOutput *vb,
   * race frame's triangles went this way.
   *
   * Clipping has to happen in clip space, but the D3D epilogue has already
@@ -12007,9 +12450,6 @@ index 57e8f8e..7728f6a 100644
 -/* The z offset of the current batch's screen-space transform (the near
 - * plane, see above), scaled like the vertices. Set by xf_set_viewport(). */
 -static float s_xf_o[3];
--
--static void xf_lerp(const Nv2aVshOutput *a, const Nv2aVshOutput *b, float t,
--                    Nv2aVshOutput *out)
 +/* The screen-space transform of the current batch, for taking vertices back
 + * to clip space: screen = clip.xyz / w * k + o. A program's is the viewport
 + * constants c[58] / c[59]; the fixed-function unit's is the offset c[59]
@@ -12035,12 +12475,7 @@ index 57e8f8e..7728f6a 100644
 +static int s_ff_tr = -1;          /* RECOMP_FF_TRANSPOSE=1: other matrix order */
 +
 +static void ff_mul(const float m[16], const float v[4], float r[4])
- {
--    const float *pa = (const float *)a, *pb = (const float *)b;
--    float *po = (float *)out;
--    size_t i, n = sizeof(Nv2aVshOutput) / sizeof(float);
--    for (i = 0; i < n; i++)
--        po[i] = pa[i] + (pb[i] - pa[i]) * t;
++{
 +    int j;
 +    if (s_ff_tr < 0)
 +        s_ff_tr = getenv("RECOMP_FF_TRANSPOSE") != NULL;
@@ -12052,43 +12487,26 @@ index 57e8f8e..7728f6a 100644
 +    for (j = 0; j < 4; j++)
 +        r[j] = v[0] * m[4 * j] + v[1] * m[4 * j + 1]
 +             + v[2] * m[4 * j + 2] + v[3] * m[4 * j + 3];
- }
++}
  
--/* Signed distance of a vertex in (x*w, y*w, z*w, w) to clip plane `pl`:
-- * 0 is w = NV_CLIP_W, 1 the near plane. */
--static float xf_clip_dist(const Nv2aVshOutput *v, int pl)
+-/* a * s + b * t, each weight computed on its own: with a vertex at 1e26 and
+- * t a hair under 1, a + (b - a) * t rounds t to 1 and cancels to 0, which put
+- * a clipped corner at the screen's origin. */
+-static void xf_lerp(const Nv2aVshOutput *a, const Nv2aVshOutput *b, float s,
+-                    float t, Nv2aVshOutput *out)
 +static int ff_transform_vertex(uint32_t index, Nv2aVshOutput *out)
  {
--    return pl == 0 ? v->pos[3] - NV_CLIP_W : v->pos[2] - s_xf_o[2] * v->pos[3];
--}
+-    const float *pa = (const float *)a, *pb = (const float *)b;
+-    float *po = (float *)out;
+-    size_t i, n = sizeof(Nv2aVshOutput) / sizeof(float);
+-    for (i = 0; i < n; i++)
+-        po[i] = pa[i] * s + pb[i] * t;
 +    static const int cnt[7] = {0, 2, 2, 3, 3, 4, 4}, mix[7] = {0, 1, 0, 1, 0, 1, 0};
 +    float pos[4], wt[4], eye[4], clip[4], t[4], w, wsum = 1.0f;
 +    const float *o = nv2a_vsh_constant(59);            /* VIEWPORT_OFFSET */
 +    uint32_t sk = s_ff_skin < 7 ? s_ff_skin : 0;
 +    int k, j, n = cnt[sk];
- 
--/* Sutherland-Hodgman: clip polygon in[0..n) against plane pl into out. */
--static int xf_clip_poly(const Nv2aVshOutput *in, int n, int pl,
--                        Nv2aVshOutput *out)
--{
--    int i, m = 0;
--    for (i = 0; i < n; i++) {
--        const Nv2aVshOutput *p = &in[i], *q = &in[(i + 1) % n];
--        float dp = xf_clip_dist(p, pl), dq = xf_clip_dist(q, pl);
--        if (dp >= 0.0f)
--            out[m++] = *p;
--        if ((dp >= 0.0f) != (dq >= 0.0f)) {
--            Nv2aVshOutput *v = &out[m++];
--            xf_lerp(p, q, dp / (dp - dq), v);
--            /* Exactly on the plane: at w in the 1e4s the lerp's rounding is
--             * bigger than NV_CLIP_W, and a w <= 0 divides to inf/NaN. */
--            if (pl == 0)
--                v->pos[3] = NV_CLIP_W;
--            else
--                v->pos[2] = s_xf_o[2] * v->pos[3];
--        }
--    }
--    return m;
++
 +    memset(out, 0, sizeof *out);
 +    fetch_attr(&s_gpu.attr[0], index, pos);
 +    if (n == 0) {
@@ -12137,19 +12555,44 @@ index 57e8f8e..7728f6a 100644
 +            }
 +    out->fog[0] = out->fog[1] = out->fog[2] = out->fog[3] = fabsf(eye[2]);
 +    return 1;
-+}
-+
+ }
+ 
+-/* Signed distance of a vertex in (x*w, y*w, z*w, w) to clip plane `pl`:
+- * 0 is w = NV_CLIP_W, 1 the near plane. */
+-static float xf_clip_dist(const Nv2aVshOutput *v, int pl)
 +static void xf_to_clip(const Nv2aVshOutput *v, const float k[3],
 +                       const float o[3], float c[3])
-+{
+ {
+-    return pl == 0 ? v->pos[3] - NV_CLIP_W : v->pos[2] - s_xf_o[2] * v->pos[3];
 +    int i;
 +    for (i = 0; i < 3; i++)
 +        c[i] = k[i] != 0.0f ? (v->pos[i] - o[i]) / k[i] * v->pos[3] : 0.0f;
-+}
-+
+ }
+ 
+-/* Sutherland-Hodgman: clip polygon in[0..n) against plane pl into out. */
+-static int xf_clip_poly(const Nv2aVshOutput *in, int n, int pl,
+-                        Nv2aVshOutput *out)
 +static void xf_lerp(const Nv2aVshOutput *a, const Nv2aVshOutput *b, float t,
 +                    Nv2aVshOutput *out)
-+{
+ {
+-    int i, m = 0;
+-    for (i = 0; i < n; i++) {
+-        const Nv2aVshOutput *p = &in[i], *q = &in[(i + 1) % n];
+-        float dp = xf_clip_dist(p, pl), dq = xf_clip_dist(q, pl);
+-        if (dp >= 0.0f)
+-            out[m++] = *p;
+-        if ((dp >= 0.0f) != (dq >= 0.0f)) {
+-            Nv2aVshOutput *v = &out[m++];
+-            xf_lerp(p, q, dq / (dq - dp), dp / (dp - dq), v);
+-            /* Exactly on the plane: at w in the 1e4s the lerp's rounding is
+-             * bigger than NV_CLIP_W, and a w <= 0 divides to inf/NaN. */
+-            if (pl == 0)
+-                v->pos[3] = NV_CLIP_W;
+-            else
+-                v->pos[2] = s_xf_o[2] * v->pos[3];
+-        }
+-    }
+-    return m;
 +    const float *pa = (const float *)a, *pb = (const float *)b;
 +    float *po = (float *)out;
 +    size_t i, n = sizeof(Nv2aVshOutput) / sizeof(float);
@@ -12493,7 +12936,7 @@ index 57e8f8e..7728f6a 100644
  /* Does this batch run the title's vertex program? RECOMP_NO_VSH turns the
   * interpreter off (the batch then falls to the screen-space heuristics). */
  static int batch_uses_program(void)
-@@ -3294,19 +3525,8 @@ static int transform_vertex(uint32_t index, Nv2aVshOutput *out)
+@@ -3568,19 +3525,8 @@ static int transform_vertex(uint32_t index, Nv2aVshOutput *out)
  
      if (!batch_uses_program())
          return ffp_vertex(index, out);
@@ -12515,7 +12958,7 @@ index 57e8f8e..7728f6a 100644
      if (!nv2a_vsh_run((const float (*)[4])in, out))
          return 0;
      /* oPos.w == 0 comes from a program that never divided by w: x, y and z
-@@ -3319,6 +3539,13 @@ static int transform_vertex(uint32_t index, Nv2aVshOutput *out)
+@@ -3593,6 +3539,13 @@ static int transform_vertex(uint32_t index, Nv2aVshOutput *out)
       * result when a triangle's corners share one w. */
      if ((out->pos[3] == 0.0f || isinf(out->pos[3])) && !signbit(out->pos[3]))
          out->pos[3] = 1.0f;
@@ -12529,7 +12972,7 @@ index 57e8f8e..7728f6a 100644
      /* The program's viewport is in logical pixels; the surface may be larger
       * (anti-aliasing). */
      out->pos[0] *= s_gpu.aa_sx;
-@@ -3329,21 +3556,58 @@ static int transform_vertex(uint32_t index, Nv2aVshOutput *out)
+@@ -3603,21 +3556,58 @@ static int transform_vertex(uint32_t index, Nv2aVshOutput *out)
  static void xf_set_viewport(void)
  {
      const float *of = nv2a_vsh_constant(59);
@@ -12591,26 +13034,10 @@ index 57e8f8e..7728f6a 100644
      xf_set_viewport();
      {
          const VertexAttr *tc = texcoord_attr();
-@@ -3429,57 +3693,1716 @@ static void raster_batch_program(void)
-                         s_xf[i].pos[3]);
-         }
+@@ -3715,45 +3705,1704 @@ static void raster_batch_program(void)
      }
--    for (i = 0; i < NV2A_VSH_INPUTS; i++) {
--        const VertexAttr *at = &s_gpu.attr[i];
--        uint32_t f = at->type | (at->size << 4) | (i << 8), j;
--        if (!at->size || !at->stride)
-+    for (i = 0; i < NV2A_VSH_INPUTS; i++) {
-+        const VertexAttr *at = &s_gpu.attr[i];
-+        uint32_t f = at->type | (at->size << 4) | (i << 8), j;
-+        if (!at->size || !at->stride)
-+            continue;
-+        for (j = 0; j < (uint32_t)s_gpu.xf_nfmt && s_gpu.xf_fmt[j] != f; j++)
-+            ;
-+        if (j == (uint32_t)s_gpu.xf_nfmt && s_gpu.xf_nfmt < 16)
-+            s_gpu.xf_fmt[s_gpu.xf_nfmt++] = f;
-+    }
-+    if (s_gpu.texs[0].valid)
-+        note_texture_use();
+     if (s_gpu.texs[0].valid)
+         note_texture_use();
 +    {                                                     /* [gx10] */
 +        static uint32_t seen[400][8];
 +        static int nseen;
@@ -14057,11 +14484,7 @@ index 57e8f8e..7728f6a 100644
 +        }
 +        if (v == last) {
 +            YieldProcessor();
-             continue;
--        for (j = 0; j < (uint32_t)s_gpu.xf_nfmt && s_gpu.xf_fmt[j] != f; j++)
--            ;
--        if (j == (uint32_t)s_gpu.xf_nfmt && s_gpu.xf_nfmt < 16)
--            s_gpu.xf_fmt[s_gpu.xf_nfmt++] = f;
++            continue;
 +        }
 +        last = v;
 +        QueryPerformanceCounter(&now);
@@ -14085,23 +14508,10 @@ index 57e8f8e..7728f6a 100644
 +            }
 +            n = 0;
 +        }
-     }
--    if (s_gpu.texs[0].valid)
--        note_texture_use();
++    }
 +    return 0;
 +}
- 
--    switch (s_gpu.prim) {
--    case NV_PRIM_TRIANGLES:
--        for (i = 0; i + 2 < n; i += 3)
--            raster_xf_clipped(&s_xf[i], &s_xf[i+1], &s_xf[i+2]);
--        break;
--    case NV_PRIM_TRIANGLE_STRIP:
--        for (i = 0; i + 2 < n; i++) {
--            if ((i & 1) && strip_alt_winding())
--                raster_xf_clipped(&s_xf[i+1], &s_xf[i], &s_xf[i+2]);
--            else
--                raster_xf_clipped(&s_xf[i], &s_xf[i+1], &s_xf[i+2]);
++
 +static void tp2_start(void)
 +{
 +    static int done;
@@ -14162,22 +14572,23 @@ index 57e8f8e..7728f6a 100644
 +            if (n++ < 4)
 +                fprintf(stderr, "[GPU-D3D11] callback %08X through the title's interrupt handler\n",
 +                        param);
-         }
--        break;
--    case NV_PRIM_TRIANGLE_FAN:
--    case NV_PRIM_POLYGON:
--        for (i = 1; i + 1 < n; i++)
--            raster_xf_clipped(&s_xf[0], &s_xf[i], &s_xf[i+1]);
--        break;
--    case NV_PRIM_QUADS:
--        for (i = 0; i + 3 < n; i += 4) {
--            raster_xf_clipped(&s_xf[i], &s_xf[i+1], &s_xf[i+2]);
--            raster_xf_clipped(&s_xf[i], &s_xf[i+2], &s_xf[i+3]);
++        }
 +    } else if (swap) {
 +        s_swap_by_d3d = 0;
 +    }
 +}
-+
+ 
+-    switch (s_gpu.prim) {
+-    case NV_PRIM_TRIANGLES:
+-        for (i = 0; i + 2 < n; i += 3)
+-            raster_xf_clipped(&s_xf[i], &s_xf[i+1], &s_xf[i+2]);
+-        break;
+-    case NV_PRIM_TRIANGLE_STRIP:
+-        for (i = 0; i + 2 < n; i++) {
+-            if ((i & 1) && strip_alt_winding())
+-                raster_xf_clipped(&s_xf[i+1], &s_xf[i], &s_xf[i+2]);
+-            else
+-                raster_xf_clipped(&s_xf[i], &s_xf[i+1], &s_xf[i+2]);
 +static int gpu_wait_d3d_flip(void)
 +{
 +    static LARGE_INTEGER freq, c0;
@@ -14205,10 +14616,15 @@ index 57e8f8e..7728f6a 100644
 +            break;
          }
 -        break;
--    case NV_PRIM_QUAD_STRIP:
--        for (i = 0; i + 3 < n; i += 2) {
--            raster_xf_clipped(&s_xf[i], &s_xf[i+1], &s_xf[i+3]);
--            raster_xf_clipped(&s_xf[i], &s_xf[i+3], &s_xf[i+2]);
+-    case NV_PRIM_TRIANGLE_FAN:
+-    case NV_PRIM_POLYGON:
+-        for (i = 1; i + 1 < n; i++)
+-            raster_xf_clipped(&s_xf[0], &s_xf[i], &s_xf[i+1]);
+-        break;
+-    case NV_PRIM_QUADS:
+-        for (i = 0; i + 3 < n; i += 4) {
+-            raster_xf_clipped(&s_xf[i], &s_xf[i+1], &s_xf[i+2]);
+-            raster_xf_clipped(&s_xf[i], &s_xf[i+2], &s_xf[i+3]);
 +        xbox_Nv2aGpuEventWait(2);
 +        xbox_Nv2aAckKick();                   /* see xbox_Nv2aAckKick */
 +        QueryPerformanceCounter(&now);
@@ -14221,13 +14637,11 @@ index 57e8f8e..7728f6a 100644
 +            QueryPerformanceCounter(&now);
          }
 -        break;
--    default:
--        break;
-     }
--    /* The batch's triangles, all at once (see xf_queue_push). */
--    xf_queue_flush();
--    if (backend_draws())
--        backend_flush(!s_xf_no_tex);
+-    case NV_PRIM_QUAD_STRIP:
+-        for (i = 0; i + 3 < n; i += 2) {
+-            raster_xf_clipped(&s_xf[i], &s_xf[i+1], &s_xf[i+3]);
+-            raster_xf_clipped(&s_xf[i], &s_xf[i+3], &s_xf[i+2]);
++    }
 +    xbox_Nv2aAckKick();                       /* the title is released now */
 +    tp2_note(TP2_FLIP);                       /* [tp2] */
 +    s_vbl_at_flip = xbox_VblankCount();
@@ -14251,8 +14665,15 @@ index 57e8f8e..7728f6a 100644
 +            fprintf(stderr, "[GPU-D3D11] frame times: mean %.2f ms, sd %.3f, min %.2f, max %.2f,"
 +                            " %u long\n", m, v > 0 ? sqrt(v) : 0.0, mn, mx, over);
 +            sum = sq = mx = 0; mn = 1e9; n = over = 0;
-+        }
-+    }
+         }
+-        break;
+-    default:
+-        break;
+     }
+-    /* The batch's triangles, all at once (see xf_queue_push). */
+-    xf_queue_flush();
+-    if (backend_draws())
+-        backend_flush(!s_xf_no_tex);
 +    if (++calls == 600) {
 +        fprintf(stderr, "[GPU-D3D11] D3D flips: 600 in %.2f s (interval %u)\n",
 +                (double)(now.QuadPart - c0.QuadPart) / (double)freq.QuadPart, s_swap_interval);
@@ -14351,7 +14772,7 @@ index 57e8f8e..7728f6a 100644
  
  static void raster_batch(void)
  {
-@@ -3487,14 +5410,132 @@ static void raster_batch(void)
+@@ -3761,14 +5410,132 @@ static void raster_batch(void)
      uint32_t before = s_gpu.tris_drawn;
      int textured = 0;
  
@@ -14489,7 +14910,7 @@ index 57e8f8e..7728f6a 100644
          return;
      }
  
-@@ -3513,6 +5554,7 @@ static void raster_batch(void)
+@@ -3787,6 +5554,7 @@ static void raster_batch(void)
          }
      }
  
@@ -14497,7 +14918,7 @@ index 57e8f8e..7728f6a 100644
      switch (s_gpu.prim) {
      case NV_PRIM_TRIANGLES:
          for (i = 0; i + 2 < s_gpu.idx_count; i += 3)
-@@ -3520,14 +5562,9 @@ static void raster_batch(void)
+@@ -3794,14 +5562,9 @@ static void raster_batch(void)
                             vertex_color(s_gpu.idx[i]));
          break;
      case NV_PRIM_TRIANGLE_STRIP:
@@ -14515,7 +14936,7 @@ index 57e8f8e..7728f6a 100644
          break;
      case NV_PRIM_TRIANGLE_FAN:
      case NV_PRIM_POLYGON:
-@@ -3557,8 +5594,24 @@ static void raster_batch(void)
+@@ -3831,8 +5594,24 @@ static void raster_batch(void)
                             vertex_color(s_gpu.idx[i]));
          }
          break;
@@ -14541,7 +14962,7 @@ index 57e8f8e..7728f6a 100644
      }
      if (backend_draws())
          backend_flush(textured);
-@@ -3606,16 +5659,31 @@ static void frame_trace_flip(void)
+@@ -3880,32 +5659,36 @@ static void frame_trace_flip(void)
              s_ftrace = 0;
          return;
      }
@@ -14573,7 +14994,23 @@ index 57e8f8e..7728f6a 100644
          s_ftrace = 2;
          fprintf(stderr, "[FTRACE] frame begins (flip %u)\n", s_gpu.flips);
      }
-@@ -3667,6 +5735,26 @@ static void draw_primitive(void)
+ }
+ 
+-/* Read once: asked for every method and every draw, and a getenv searches the
+- * whole environment. */
+-static int exec_verbose(void)
+-{
+-    static int on = -1;
+-
+-    if (on < 0)
+-        on = getenv("RECOMP_PB_EXEC_VERBOSE") != NULL;
+-    return on;
+-}
+-
+ static void draw_primitive(void)
+ {
+     float v[4];
+@@ -3952,6 +5735,26 @@ static void draw_primitive(void)
                      s_gpu.depth_test, s_gpu.depth_func, s_gpu.depth_mask,
                      s_gpu.tris_drawn - t0,
                      (unsigned long long)(s_gpu.pixels - p0));
@@ -14600,7 +15037,16 @@ index 57e8f8e..7728f6a 100644
              if ((s_gpu.xf_mode & 3) == 2 && s_xf)
                  fprintf(stderr, "[FTRACE]     v0 %g %g %g %g  v1 %g %g  v2 %g %g%c",
                          s_xf[0].pos[0], s_xf[0].pos[1], s_xf[0].pos[2],
-@@ -4011,6 +6099,65 @@ static int imm_vertex_method(uint32_t method, uint32_t param)
+@@ -3986,7 +5789,7 @@ static void draw_primitive(void)
+         }
+     }
+ 
+-    if (exec_verbose()) {
++    if (getenv("RECOMP_PB_EXEC_VERBOSE")) {
+         static int shown;
+         if (shown++ < 6) {
+             fprintf(stderr, "  [GPU] prim %u, %u indices, pos attr:"
+@@ -4296,6 +6099,65 @@ static int imm_vertex_method(uint32_t method, uint32_t param)
      }
      return 0;
  }
@@ -14666,7 +15112,7 @@ index 57e8f8e..7728f6a 100644
  /* The texture stage registers, all four stages. Stage i's registers are
   * 0x1B00 + 0x40*i onwards; only stage 0 used to be decoded, which was
   * enough for menus drawn one texture at a time and not for a 3D frame that
-@@ -4030,7 +6177,6 @@ static void tex_stage_method(uint32_t method, uint32_t param)
+@@ -4315,7 +6177,6 @@ static void tex_stage_method(uint32_t method, uint32_t param)
      case NV097_SET_TEXTURE_FORMAT:
          t->color = (param >> 8) & 0xFF;
          t->cube = (param >> 2) & 1;
@@ -14674,7 +15120,7 @@ index 57e8f8e..7728f6a 100644
          t->levels = (param >> 16) & 0xF;
          /* A swizzled texture carries its own dimensions here, as log2 in
           * BASE_SIZE_U/V. It has to: IMAGE_RECT describes a linear image, and
-@@ -4039,14 +6185,16 @@ static void tex_stage_method(uint32_t method, uint32_t param)
+@@ -4324,14 +6185,16 @@ static void tex_stage_method(uint32_t method, uint32_t param)
              t->width  = 1u << ((param >> 20) & 0xF);
              t->height = 1u << ((param >> 24) & 0xF);
          }
@@ -14693,7 +15139,7 @@ index 57e8f8e..7728f6a 100644
          t->addr_u =  param        & 0xF;
          t->addr_v = (param >>  8) & 0xF;
          break;
-@@ -4060,135 +6208,20 @@ static void tex_stage_method(uint32_t method, uint32_t param)
+@@ -4345,176 +6208,20 @@ static void tex_stage_method(uint32_t method, uint32_t param)
      case 0x1B14:                                  /* SET_TEXTURE_FILTER */
          t->filter = param;
          break;
@@ -14728,6 +15174,14 @@ index 57e8f8e..7728f6a 100644
 -void nv2a_pb_exec_walk_begin(void)
 -{
 -    s_walk_vbl = xbox_VblankCount();
+-}
+-
+-/* Flips the title has made: its own frame count, which a pad movie
+- * (usb_gamepad.c) is keyed by. Read without a lock from another thread; a
+- * stale read is a frame late, which the movie tolerates anyway. */
+-uint32_t nv2a_pb_exec_flip_count(void)
+-{
+-    return *(volatile uint32_t *)&s_gpu.flips;
 -}
 -
 -/* RECOMP_FLIP_PACING: unset or 0 off (flips complete at once and frame
@@ -14826,6 +15280,39 @@ index 57e8f8e..7728f6a 100644
 -    return 1;
 -}
 -
+-/* A run of one method's words, without the general dispatch: the indices and
+- * inline vertices of a draw, most of what a title sends. The same is done with
+- * each of them as below. 0: not such a method, nothing done. */
+-int nv2a_pb_exec_run(uint32_t method, const uint32_t *p, uint32_t n)
+-{
+-    uint32_t i;
+-
+-    if (!s_exec_inited || !n
+-            || (method != NV097_ARRAY_ELEMENT16 && method != 0x1808
+-                && method != NV097_INLINE_ARRAY))
+-        return 0;
+-    s_reg[method / 4] = p[n - 1];
+-    if (!s_gpu.prim)
+-        return 1;
+-    switch (method) {
+-    case NV097_ARRAY_ELEMENT16:
+-        for (i = 0; i < n && s_gpu.idx_count + 2 <= NV_MAX_INDICES; i++) {
+-            s_gpu.idx[s_gpu.idx_count++] = p[i] & 0xFFFF;
+-            s_gpu.idx[s_gpu.idx_count++] = p[i] >> 16;
+-        }
+-        break;
+-    case 0x1808:                            /* ARRAY_ELEMENT32 */
+-        for (i = 0; i < n && s_gpu.idx_count < NV_MAX_INDICES; i++)
+-            s_gpu.idx[s_gpu.idx_count++] = p[i];
+-        break;
+-    default:
+-        for (i = 0; i < n && s_gpu.inline_count < NV_MAX_INLINE; i++)
+-            s_gpu.inline_buf[s_gpu.inline_count++] = p[i];
+-        break;
+-    }
+-    return 1;
+-}
+-
  void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
  {
 +    static int inited;
@@ -14833,7 +15320,7 @@ index 57e8f8e..7728f6a 100644
      /* BACK_END_WRITE_SEMAPHORE_RELEASE. The title's pointer already names the
       * semaphore word; SET_SEMAPHORE_OFFSET is not added (in X-Men Legends it
       * held 0xFF000000 at times, which put the write outside guest memory). */
-@@ -4197,8 +6230,8 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
+@@ -4523,8 +6230,8 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
          *(volatile uint32_t *)(mem + s_sem_va) = param;
          return;
      }
@@ -14844,7 +15331,22 @@ index 57e8f8e..7728f6a 100644
          s_gpu.aa_sx = s_gpu.aa_sy = 1.0f;
          /* Stencil state as the hardware resets it: GL_ALWAYS, masks 0xFF,
           * GL_KEEP, until the title says otherwise. */
-@@ -4241,6 +6274,15 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
+@@ -4544,8 +6251,12 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
+         s_reg[(method & 0x1FFCu) / 4] = param;
+     /* Bring-up: the first parameters each surface method carries. A wrong
+      * pitch or clip is indistinguishable from a method never arriving unless
+-     * the values are visible. */
+-    if (exec_verbose()) {
++     * the values are visible. Cached: this runs for every method, and an
++     * uncached getenv here was a quarter of the executor's time. */
++    static int verbose = -1;
++    if (verbose < 0)
++        verbose = getenv("RECOMP_PB_EXEC_VERBOSE") != NULL;
++    if (verbose) {
+         static int shown[8];
+         int slot = -1;
+         switch (method) {
+@@ -4563,6 +6274,15 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
                      subch, method, param);
      }
  
@@ -14860,7 +15362,7 @@ index 57e8f8e..7728f6a 100644
      if (s_ftrace == 2) {
          /* RECOMP_FRAME_TRACE_METHODS: every method of the traced frame,
           * less the bulk (vertex data, program and constant uploads). */
-@@ -4297,6 +6339,17 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
+@@ -4619,6 +6339,17 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
          *r = param;
          return;
      }
@@ -14878,7 +15380,7 @@ index 57e8f8e..7728f6a 100644
      if (subch != 0) {                      /* 3D class lives on subchannel 0 */
          note_unhandled(method, param);
          return;
-@@ -4313,14 +6366,27 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
+@@ -4635,14 +6366,27 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
      case NV097_SET_SURFACE_FORMAT:
          s_gpu.format = param;
          surface_apply_clip();
@@ -14914,7 +15416,7 @@ index 57e8f8e..7728f6a 100644
          break;
      case NV097_SET_SURFACE_PITCH:
          s_gpu.pitch = param & 0xFFFF;      /* colour pitch; zeta is the top half */
-@@ -4332,6 +6398,7 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
+@@ -4654,6 +6398,7 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
          break;
      case NV097_SET_COLOR_CLEAR_VALUE:
          s_gpu.clear_color = param;
@@ -14922,7 +15424,7 @@ index 57e8f8e..7728f6a 100644
          break;
      case NV097_SET_BLEND_ENABLE:
          s_gpu.blend_enable = param;
-@@ -4365,6 +6432,9 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
+@@ -4687,6 +6432,9 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
      case 0x09C0: memcpy(&s_gpu.fog_param[0], &param, 4); break;
      case 0x09C4: memcpy(&s_gpu.fog_param[1], &param, 4); break;
      case 0x17C8:                                  /* CLEAR_REPORT_VALUE */
@@ -14932,7 +15434,7 @@ index 57e8f8e..7728f6a 100644
          s_gpu.zpass_count = 0;
          break;
      case 0x17CC:                                  /* SET_ZPASS_PIXEL_COUNT_ENABLE */
-@@ -4381,9 +6451,34 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
+@@ -4703,9 +6451,34 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
          uint8_t *mem = (uint8_t *)xbox_GetMemoryOffset();
          uint32_t at = dma_resolve(param & 0x00FFFFFFu);
          uint64_t stamp = (uint64_t)s_gpu.reports++ * 1000u;
@@ -14967,7 +15469,7 @@ index 57e8f8e..7728f6a 100644
          break;
      }
      case NV097_SET_BLEND_COLOR:
-@@ -4400,7 +6495,36 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
+@@ -4722,7 +6495,36 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
              fprintf(stderr, "[FTRACE] clear %X surf %08X %ux%u colour %08X%c",
                      param, s_gpu.color_offset, s_gpu.clip_w, s_gpu.clip_h,
                      s_gpu.clear_color, 10);
@@ -15004,7 +15506,7 @@ index 57e8f8e..7728f6a 100644
          if (param & 0x01)                         /* Z */
              zbuf_clear();
          break;
-@@ -4415,6 +6539,7 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
+@@ -4737,6 +6539,7 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
              /* Three ways a batch can have arrived, and only one is in use at
               * a time: vertices completed by SET_VERTEX4F, a payload written
               * with INLINE_ARRAY, or indices into the title's own arrays. */
@@ -15012,7 +15514,7 @@ index 57e8f8e..7728f6a 100644
              if (s_gpu.imm_count)
                  draw_immediate();
              else if (s_gpu.inline_count)
-@@ -4456,6 +6581,11 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
+@@ -4778,6 +6581,11 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
  
      case NV097_ARRAY_ELEMENT16:
          /* Two 16-bit indices per parameter word. */
@@ -15024,14 +15526,21 @@ index 57e8f8e..7728f6a 100644
          if (s_gpu.prim && s_gpu.idx_count + 2 <= NV_MAX_INDICES) {
              s_gpu.idx[s_gpu.idx_count++] = (uint16_t)(param & 0xFFFF);
              s_gpu.idx[s_gpu.idx_count++] = (uint16_t)(param >> 16);
-@@ -4466,18 +6596,6 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
+@@ -4788,25 +6596,6 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
          if (s_gpu.prim && s_gpu.idx_count < NV_MAX_INDICES)
              s_gpu.idx[s_gpu.idx_count++] = param;
          break;
 -    case NV097_NO_OPERATION:
 -        /* Non-zero, it is one of D3D's software methods, which the GPU traps
 -         * to D3D's interrupt handler on the console. Only the swap's interval
--         * matters here (nv2a_flip_hold.h); the rest stays a no-op. */
+-         * matters here (nv2a_flip_hold.h); the rest stays a no-op.
+-         *
+-         * With RECOMP_PGRAPH_TRAP=1 the GPU traps it as the console does:
+-         * the method and value are latched, the graphics interrupt raised,
+-         * and this thread stops until the title's handler acknowledges.
+-         * XDK 3925 needs it: its flips are queued by that handler. */
+-        if (param && xbox_Nv2aPgraphRaise((subch << 16) | method, param))
+-            xbox_Nv2aPgraphWaitAck(100);
 -        if (!nv2a_pb_exec_flip_pacing()) {
 -            if (!imm_vertex_method(method, param))
 -                note_unhandled(method, param);   /* as before the hold */
@@ -15043,7 +15552,7 @@ index 57e8f8e..7728f6a 100644
  
      case NV097_SET_FLIP_READ:
          if (s_ftrace == 2)
-@@ -4500,31 +6618,43 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
+@@ -4829,31 +6618,43 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
                           ? (s_gpu.flip_write + 1) % s_gpu.flip_modulo
                           : s_gpu.flip_write + 1;
          s_gpu.flips++;
@@ -15103,7 +15612,7 @@ index 57e8f8e..7728f6a 100644
          /* Hand the window a copy of the frame just finished.
           *
           * The buffer the title has finished is the one the last batch drew
-@@ -4546,6 +6676,8 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
+@@ -4875,6 +6676,8 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
              uint32_t pitch = s_gpu.drawn_offset ? s_gpu.drawn_pitch
                                                  : s_gpu.pitch;
              if (done) {
@@ -15112,7 +15621,7 @@ index 57e8f8e..7728f6a 100644
                  xbox_FramebufferWindowSet(dma_resolve(done), pitch);
                  xbox_FramebufferWindowSetAA(s_gpu.aa_sy > 1.5f ? 2 : 1);
                  xbox_FramebufferWindowPresent(dma_resolve(done), pitch);
-@@ -4575,6 +6707,9 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
+@@ -4904,8 +6707,11 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
          s_gpu.drawn_stale = 1;
          if (s_backend && s_backend->flip)
              s_backend->flip();
@@ -15120,9 +15629,12 @@ index 57e8f8e..7728f6a 100644
 +        tp2_note(TP2_PRESENTED);                           /* [tp2] */
 +#endif
  
-         if (verbose) {
+-        if (exec_verbose()) {
++        if (verbose) {
              static unsigned n;
-@@ -4584,21 +6719,8 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
+             if (n++ < 8) {
+                 fprintf(stderr, "  [GPU] flip %u: read=%u write=%u\n",
+@@ -4913,21 +6719,8 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
                  fflush(stderr);
              }
          }
@@ -15145,19 +15657,25 @@ index 57e8f8e..7728f6a 100644
  
      /* Vertex programs and their constants: forwarded as they arrive. */
      case 0x1E94:                                  /* TRANSFORM_EXECUTION_MODE */
-@@ -4632,7 +6754,10 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
+@@ -4961,15 +6754,10 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
      case 0x0354: s_gpu.depth_func = param; break; /* DEPTH_FUNC */
      case 0x035C: s_gpu.depth_mask = param; break; /* DEPTH_MASK */
      case 0x0214: s_gpu.zeta_offset = param; break;/* SURFACE_ZETA_OFFSET */
--    case 0x1D8C: s_gpu.zstencil_clear = param; break; /* ZSTENCIL_CLEAR_VALUE */
+-    case 0x1D8C: {                        /* ZSTENCIL_CLEAR_VALUE */
+-        /* Latched in PGRAPH 0x401A88, where XDK 3925's software-method
+-         * handler reads the address of the buffer to flip to. */
+-        volatile uint32_t *r = xbox_Nv2aRegPtr(0x401A88);
 +    case 0x1D8C:                                   /* ZSTENCIL_CLEAR_VALUE */
-+        s_gpu.zstencil_clear = param;
+         s_gpu.zstencil_clear = param;
+-        if (r)
+-            *r = param;
 +        pgraph_latch(NV_PGRAPH_ZSTENCILCLEARVALUE, param);
-+        break;
+         break;
+-    }
  
      default:
          if (method >= 0x0260 && method < 0x0280) {         /* ALPHA_ICW(i) */
-@@ -4664,25 +6789,60 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
+@@ -5001,25 +6789,60 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
           * them -- so they are constants that happen to arrive by method.
           * Dropped, every vertex program put its whole batch at the origin:
           * no 3D anywhere, and a black car on the garage screen. */
@@ -15172,21 +15690,12 @@ index 57e8f8e..7728f6a 100644
 +        if (method >= 0x0480 && method < 0x0580) {    /* SET_MODEL_VIEW_MATRIX 0-3 */
 +            uint32_t e = (method - 0x0480) / 4;
 +            memcpy(&s_ff_mv[e / 16][e % 16], &param, 4);
-             break;
-         }
--        /* The rest of the transform context that shares the constant file:
--         * SET_FOG_PLANE is c[57] and SET_EYE_POSITION c[56]. Vertex programs
--         * read them like any constant -- SSX 3's shadow-caster program takes
--         * its colour from c[57] -- and dropped, they read whatever an earlier
--         * constant upload left there: half its shadow maps came out opaque. */
--        if (method >= 0x09D0 && method < 0x09E0) {         /* SET_FOG_PLANE */
--            nv2a_vsh_constant_component(57, (method - 0x09D0) / 4, param);
++            break;
++        }
 +        if (method >= 0x0680 && method < 0x06C0) {    /* SET_COMPOSITE_MATRIX */
 +            memcpy(&s_ff_cmat[(method - 0x0680) / 4], &param, 4);
-             break;
-         }
--        if (method >= 0x0A50 && method < 0x0A60) {         /* SET_EYE_POSITION */
--            nv2a_vsh_constant_component(56, (method - 0x0A50) / 4, param);
++            break;
++        }
 +        if (method >= 0x0420 && method < 0x0430) {    /* [ff2] TEXTURE_MATRIX_ENABLE(i) */
 +            s_ff_texmat_en[(method - 0x0420) / 4] = param;
 +            break;
@@ -15220,18 +15729,27 @@ index 57e8f8e..7728f6a 100644
 +        if (method == 0x1D98 || method == 0x1D9C) {      /* [cr1] SET_CLEAR_RECT */
 +            if (method == 0x1D98) s_crect_h = param; else s_crect_v = param;
 +            s_crect_set = 1;
-+            break;
-+        }
+             break;
+         }
+-        /* The rest of the transform context that shares the constant file:
+-         * SET_FOG_PLANE is c[57] and SET_EYE_POSITION c[56]. Vertex programs
+-         * read them like any constant -- SSX 3's shadow-caster program takes
+-         * its colour from c[57] -- and dropped, they read whatever an earlier
+-         * constant upload left there: half its shadow maps came out opaque. */
+-        if (method >= 0x09D0 && method < 0x09E0) {         /* SET_FOG_PLANE */
+-            nv2a_vsh_constant_component(57, (method - 0x09D0) / 4, param);
 +        if (method >= 0x0A20 && method < 0x0A30) {
 +            nv2a_vsh_constant_component(59, (method - 0x0A20) / 4, param);
-+            break;
-+        }
+             break;
+         }
+-        if (method >= 0x0A50 && method < 0x0A60) {         /* SET_EYE_POSITION */
+-            nv2a_vsh_constant_component(56, (method - 0x0A50) / 4, param);
 +        if (method >= 0x0AF0 && method < 0x0B00) {
 +            nv2a_vsh_constant_component(58, (method - 0x0AF0) / 4, param);
              break;
          }
          if (method >= 0x0B00 && method < 0x0B80) {    /* TRANSFORM_PROGRAM(i) */
-@@ -4899,7 +7059,7 @@ void nv2a_pb_exec_report(void)
+@@ -5236,7 +7059,7 @@ void nv2a_pb_exec_report(void)
          last_flips = s_gpu.flips;
          last_ms = now;
      }
@@ -15240,7 +15758,7 @@ index 57e8f8e..7728f6a 100644
      fprintf(stderr, "[GPU] surface 0x%08X pitch %u clip %ux%u+%u+%u"
                      " clears %u | %u unhandled methods (%d distinct)\n",
              s_gpu.color_offset, s_gpu.pitch, s_gpu.clip_w, s_gpu.clip_h,
-@@ -5015,3 +7175,24 @@ void nv2a_pb_exec_report(void)
+@@ -5352,3 +7175,42 @@ void nv2a_pb_exec_report(void)
          s_unhandled_slot[(s_unhandled[i].method & 0x1FFC) / 4] = (uint16_t)(i + 1);
      fflush(stderr);
  }
@@ -15265,8 +15783,26 @@ index 57e8f8e..7728f6a 100644
 +    (void)method; (void)param;
 +    return 0;
 +}
++
++/* v0.19.0's run fast path (#365) for the pushbuffer walker (nv2a_pb_scan.c).
++ * Like the constant fast path above, ours sends every word through the
++ * dispatcher, which keeps the index overflow report and the traces: 0 here
++ * means "not taken", and the walker goes word by word as before. */
++int nv2a_pb_exec_run(uint32_t method, const uint32_t *p, uint32_t n)
++{
++    (void)method; (void)p; (void)n;
++    return 0;
++}
++
++/* Flips the title has made: its own frame count, which a pad movie
++ * (usb_gamepad.c, v0.19.0 #389) is keyed by. Read without a lock from
++ * another thread; a stale read is a frame late, which the movie tolerates. */
++uint32_t nv2a_pb_exec_flip_count(void)
++{
++    return *(volatile uint32_t *)&s_gpu.flips;
++}
 diff --git a/src/kernel/nv2a_pb_scan.c b/src/kernel/nv2a_pb_scan.c
-index 5fab4c3..d38bca2 100644
+index a339477..d999336 100644
 --- a/src/kernel/nv2a_pb_scan.c
 +++ b/src/kernel/nv2a_pb_scan.c
 @@ -38,7 +38,9 @@ static int s_seen_count;
@@ -15279,7 +15815,7 @@ index 5fab4c3..d38bca2 100644
  
  /* Executing is opt-in separately from surveying: a survey is read-only, while
   * the executor writes to guest memory. */
-@@ -207,6 +209,17 @@ void nv2a_pb_scan_report(void)
+@@ -208,6 +210,17 @@ void nv2a_pb_scan_report(void)
  #define PB_PHYS_MASK 0x0FFFFFFCu
  #define PB_RAM_BYTES (64u * 1024u * 1024u)   /* XBOX_CONTIG_SIZE */
  
@@ -15297,7 +15833,7 @@ index 5fab4c3..d38bca2 100644
  /* A jump or call outside RAM means the walk is reading data as commands. */
  /* The last command headers decoded, so a desync can be traced back to the
   * command that caused it. */
-@@ -228,7 +241,7 @@ static int pb_bad_target(uint32_t w, uint32_t at, uint32_t target, uint32_t put)
+@@ -229,7 +242,7 @@ static int pb_bad_target(uint32_t w, uint32_t at, uint32_t target, uint32_t put)
  {
      static unsigned total;
      unsigned k;
@@ -15306,16 +15842,16 @@ index 5fab4c3..d38bca2 100644
          return 0;
      if (++total <= 16 || total % 100 == 0) {
          fprintf(stderr, "  [PB] bad target #%u 0x%08X from word 0x%08X at 0x%08X"
-@@ -290,7 +303,7 @@ void nv2a_pb_resync(uint32_t get_phys)
+@@ -305,7 +318,7 @@ static uint32_t exec_run(uint32_t subch, uint32_t method, int noninc, const uint
   * executor, up to PUT. */
  static void pb_consume(const uint8_t *mem, uint32_t put, uint32_t *words)
  {
 -    while (s_pend_left && s_get < PB_RAM_BYTES && s_get != put) {
 +    while (s_pend_left && pb_phys_ok(s_get) && s_get != put) {
          uint32_t m = s_pend_noninc ? s_pend_method : s_pend_method + s_pend_i * 4;
-         uint32_t param = *(const uint32_t *)(mem + (0x80000000u | s_get));
- 
-@@ -349,7 +362,7 @@ void nv2a_pb_scan(uint32_t put_phys)
+         const uint32_t *p = (const uint32_t *)(mem + (0x80000000u | s_get));
+         uint32_t param = *p, end = put > s_get && put < PB_RAM_BYTES ? put : PB_RAM_BYTES;
+@@ -375,7 +388,7 @@ void nv2a_pb_scan(uint32_t put_phys)
          if (s_exec_enabled && (++s_ack_tick & 0xFFu) == 0)
              xbox_Nv2aAckBusyBits();
  
@@ -15324,15 +15860,15 @@ index 5fab4c3..d38bca2 100644
              s_get = put, s_pend_left = 0;
              break;
          }
-@@ -486,6 +499,7 @@ static uint32_t pb_walk_segment(uint32_t va, uint32_t end_va, int in_call,
- 
-     while (va < end_va && words < 0x100000u) {
-         uint32_t w = *(const uint32_t *)(mem + va);
+@@ -522,6 +535,7 @@ static uint32_t pb_walk_segment(uint32_t va, uint32_t end_va, int in_call,
+         if (end_va > window_end)
+             end_va = window_end;
+         w = *(const uint32_t *)(mem + va);
 +        g_pb_walk_va = va; g_pb_walk_word = w; g_pb_walk_count++;
          va += 4;
          words++;
  
-@@ -493,8 +507,11 @@ static uint32_t pb_walk_segment(uint32_t va, uint32_t end_va, int in_call,
+@@ -529,8 +543,11 @@ static uint32_t pb_walk_segment(uint32_t va, uint32_t end_va, int in_call,
              uint32_t target = (w & 3u) == 1u ? (w & 0xFFFFFFFCu)
                                               : (w & 0x1FFFFFFCu);
              (*jumps)++;
@@ -15346,25 +15882,28 @@ index 5fab4c3..d38bca2 100644
              va = 0x80000000u | (target & 0x0FFFFFFFu);
              end_va = va + 0x400000u;
              continue;
-@@ -522,7 +539,12 @@ static uint32_t pb_walk_segment(uint32_t va, uint32_t end_va, int in_call,
+@@ -558,12 +575,16 @@ static uint32_t pb_walk_segment(uint32_t va, uint32_t end_va, int in_call,
  
              for (uint32_t i = 0; i < count && va < end_va; i++) {
                  uint32_t m = noninc ? method : method + i * 4;
--                note(subch, m);
-+                if (s_scan_enabled > 0)          /* [sp1] survey only */
-+                    note(subch, m);
 +                g_pb_walk_method = (subch << 16) | m; g_pb_walk_count++;
-+                /* Same walk, two consumers: the survey counts, the executor
-+                 * acts. Keeping them on one decode means they can never
-+                 * disagree about what the stream said. */
-                 if (s_exec_enabled)
-                     exec_word(subch, m, *(const uint32_t *)(mem + va));
-                 va += 4;
-@@ -555,3 +577,25 @@ void nv2a_pb_scan_segment(uint32_t start_va, uint32_t end_va)
-     s_tot_jumps += jumps;
+                 uint32_t room = (end_va - va) / 4;
+                 uint32_t n = exec_run(subch, m, noninc, (const uint32_t *)(mem + va),
+                                       count - i < room ? count - i : room);
+                 if (!n) {
+                     n = 1;
+-                    note(subch, m, 1);
++                    if (s_scan_enabled > 0)          /* [sp1] survey only */
++                        note(subch, m, 1);
++                    /* Same walk, two consumers: the survey counts, the
++                     * executor acts, on one decode. */
+                     if (s_exec_enabled)
+                         exec_word(subch, m, *(const uint32_t *)(mem + va));
+                 }
+@@ -599,6 +620,27 @@ void nv2a_pb_scan_segment(uint32_t start_va, uint32_t end_va)
      s_tot_segments++;
  }
-+
+ 
 +/* [pb3] Read-only: the VA of the first ring JUMP at or after va (0 if none
 + * before end_va), its physical target in *target. Parses method headers the
 + * way pb_walk does, so parameter words are never mistaken for a JUMP. */
@@ -15386,8 +15925,11 @@ index 5fab4c3..d38bca2 100644
 +    }
 +    return 0;
 +}
+ /* Where the first top-level JUMP from va points, and the address just past
+  * it, without running anything (0: none before end_va or the window's end). */
+ static uint32_t pb_find_jump(uint32_t va, uint32_t end_va, uint32_t *after)
 diff --git a/src/kernel/nv2a_vsh_interp.c b/src/kernel/nv2a_vsh_interp.c
-index c7fd25d..c777740 100644
+index 7a90041..3f4290e 100644
 --- a/src/kernel/nv2a_vsh_interp.c
 +++ b/src/kernel/nv2a_vsh_interp.c
 @@ -40,9 +40,6 @@ static uint32_t s_load_slot, s_load_word, s_start_slot;
@@ -15461,7 +16003,7 @@ index c7fd25d..c777740 100644
  void nv2a_vsh_constant_component(uint32_t index, uint32_t comp, uint32_t word)
  {
      if (index < NV2A_VSH_CONSTANTS && comp < 4)
-@@ -342,196 +343,191 @@ static vec4 run_ilu(uint32_t op, vec4 c)
+@@ -345,197 +346,192 @@ static vec4 run_ilu(uint32_t op, vec4 c)
      return r;
  }
  
@@ -15516,9 +16058,11 @@ index c7fd25d..c777740 100644
 -{
 -    memset(temp, 0, 12 * sizeof *temp);
 -    memset(opos, 0, sizeof *opos);
+-    opos->v[3] = 1.0f;      /* a program may write x and y alone, then divide by w */
 -    memset(outregs, 0, 13 * sizeof *outregs);
 +    memset(temp, 0, sizeof temp);
 +    memset(&opos, 0, sizeof opos);
++    opos.v[3] = 1.0f;      /* a program may write x and y alone, then divide by w (#361) */
 +    memset(outregs, 0, sizeof outregs);
      outregs[3][3] = outregs[4][3] = 1.0f;      /* colours default opaque */
      /* Unwritten texture coordinates are (0,0,0,1), as xemu initialises them:
@@ -15792,7 +16336,7 @@ index c7fd25d..c777740 100644
      if (d->neg) {
          r.v[0] = -r.v[0]; r.v[1] = -r.v[1];
          r.v[2] = -r.v[2]; r.v[3] = -r.v[3];
-@@ -539,169 +535,73 @@ static vec4 dec_read(const DecSrc *d, const float in[NV2A_VSH_INPUTS][4],
+@@ -543,169 +539,74 @@ static vec4 dec_read(const DecSrc *d, const float in[NV2A_VSH_INPUTS][4],
      return r;
  }
  
@@ -15819,6 +16363,7 @@ index c7fd25d..c777740 100644
 +
 +    memset(temp, 0, sizeof temp);
 +    memset(&opos, 0, sizeof opos);
++    opos.v[3] = 1.0f;      /* a program may write x and y alone, then divide by w (#361) */
 +    memset(outregs, 0, sizeof outregs);
 +    outregs[3][3] = outregs[4][3] = 1.0f;
 +    outregs[9][3] = outregs[10][3] = outregs[11][3] = outregs[12][3] = 1.0f;
@@ -16011,10 +16556,10 @@ index c7fd25d..c777740 100644
          }
      }
 diff --git a/src/kernel/nv2a_vsh_interp.h b/src/kernel/nv2a_vsh_interp.h
-index 8acb0af..0bd5095 100644
+index bacf505..7281540 100644
 --- a/src/kernel/nv2a_vsh_interp.h
 +++ b/src/kernel/nv2a_vsh_interp.h
-@@ -58,4 +58,9 @@ const float *nv2a_vsh_constant(uint32_t index);   /* for traces */
+@@ -62,4 +62,9 @@ const float *nv2a_vsh_constant(uint32_t index);   /* for traces */
  void nv2a_vsh_constant_component(uint32_t index, uint32_t comp, uint32_t word);
  void nv2a_vsh_set_instruction(uint32_t slot, const uint32_t words[4]);
  
@@ -16025,18 +16570,10 @@ index 8acb0af..0bd5095 100644
 +
  #endif
 diff --git a/src/kernel/xbox_memory_layout.c b/src/kernel/xbox_memory_layout.c
-index 0f1c02e..beb522d 100644
+index 36739a1..35da84e 100644
 --- a/src/kernel/xbox_memory_layout.c
 +++ b/src/kernel/xbox_memory_layout.c
-@@ -19,7 +19,6 @@
- #include "kernel.h"
- #include "guest_vmem.h"
- #include "kernel_missing.h"
--#include "nv2a_flip_hold.h"
- #include <stdio.h>
- #include <stdlib.h>
- #include <string.h>
-@@ -73,6 +72,17 @@ static HANDLE g_mapping_handle = NULL;
+@@ -74,6 +74,17 @@ static HANDLE g_mapping_handle = NULL;
  
  /* Mirror view pointers for cleanup */
  static void *g_mirror_views[XBOX_NUM_MIRRORS] = {0};
@@ -16054,7 +16591,7 @@ index 0f1c02e..beb522d 100644
  
  /* The base view and its 28 mirrors occupy one contiguous span. Reserving that
   * span up front is what makes the mirrors placeable at all: each one sits at
-@@ -439,6 +449,7 @@ static volatile LONG g_nv2a_ack_stop = 0;
+@@ -440,6 +451,7 @@ static volatile LONG g_nv2a_ack_stop = 0;
   */
  static const struct { uint32_t offset; uint32_t busy_mask; } NV2A_ACK[] = {
      { 0x100410, 0x00010000u },  /* PFB flush kick, Halo 0x001EF930 */
@@ -16062,7 +16599,7 @@ index 0f1c02e..beb522d 100644
  
      /* Interrupt status registers. These are write-1-to-clear on hardware, so
       * an ISR "clearing" one writes the pending bit back -- against plain RAM
-@@ -610,6 +621,36 @@ static void ac97_clear_reset_bits(void)
+@@ -611,6 +623,36 @@ static void ac97_clear_reset_bits(void)
      }
  }
  
@@ -16099,7 +16636,7 @@ index 0f1c02e..beb522d 100644
  static LONG CALLBACK ac97_write_veh(PEXCEPTION_POINTERS ep)
  {
  #if defined(_WIN32)
-@@ -1156,59 +1197,12 @@ static void counter_mirrors_tick(void)
+@@ -1157,59 +1199,12 @@ static void counter_mirrors_tick(void)
  #define XBOX_MAX_FRAME_COUNTERS 4
  #define XBOX_FRAME_PERIOD_MS    16      /* ~60 Hz */
  
@@ -16159,7 +16696,7 @@ index 0f1c02e..beb522d 100644
  
  int xbox_Nv2aFrameCounter(uint32_t device_ptr_va, uint32_t counter_off)
  {
-@@ -1242,8 +1236,18 @@ void xbox_Nv2aFrameCounterFlip(void)
+@@ -1243,8 +1238,18 @@ void xbox_Nv2aFrameCounterFlip(void)
      g_frame_counter_flip_ms = GetTickCount();
      if (!g_frame_counter_flip_ms)
          g_frame_counter_flip_ms = 1;          /* 0 means "never" */
@@ -16180,7 +16717,7 @@ index 0f1c02e..beb522d 100644
  }
  
  static void frame_counters_tick(void)
-@@ -1265,8 +1269,18 @@ static void frame_counters_tick(void)
+@@ -1266,8 +1271,18 @@ static void frame_counters_tick(void)
      }
      g_frame_counter_last_ms = now;
  
@@ -16201,7 +16738,7 @@ index 0f1c02e..beb522d 100644
  }
  
  /* Guest VA of the title's GPU fence word, found through the first registered
-@@ -1322,11 +1336,57 @@ static void fence_mirrors_tick(void)
+@@ -1323,11 +1338,57 @@ static void fence_mirrors_tick(void)
      }
  }
  
@@ -16263,22 +16800,7 @@ index 0f1c02e..beb522d 100644
  
  /* The display framebuffer, as reported by AvSetDisplayMode. Checksummed once a
   * second so a run can answer the only question that matters before building a
-@@ -1386,14 +1446,6 @@ static void framebuffer_probe_tick(void)
-     fflush(stderr);
- }
- 
--/* The PFB flush kick (NV2A_ACK above), which D3D's KickOff waits on. */
--#define NV2A_ACK_PFB_FLUSH          0x100410u
--/* The vblank's two status bits, which the vblank-ack thread owns. */
--#define NV2A_ACK_PMC_INTR_0         0x000100u
--#define NV2A_ACK_PMC_INTR_PCRTC     (1u << 24)
--#define NV2A_ACK_PCRTC_INTR_0       0x600100u
--#define NV2A_ACK_PCRTC_INTR_VBLANK  (1u << 0)
--
- /* Clear the request bits "hardware" would clear on its own.
-  *
-  * Also called by the pushbuffer walker between commands. This thread executes
-@@ -1403,40 +1455,97 @@ static void framebuffer_probe_tick(void)
+@@ -1408,67 +1469,97 @@ static volatile LONG g_pgraph_trap_on = -1;   /* -1 until the first raise */
   * and a level load, thousands of kickoffs long, looked frozen. Clearing them
   * from inside the walk answers the kickoff within a few hundred commands,
   * without a thread of its own spinning on a host core. */
@@ -16346,6 +16868,7 @@ index 0f1c02e..beb522d 100644
 +void xbox_Nv2aAckBusyBits(void)
  {
      volatile uint32_t *regs = (volatile uint32_t *)g_nv2a_memory;
+-    int held = -1;  /* xbox_VblankAckHeld(), asked for at most once */
 +    int held;
  
      if (!regs)
@@ -16361,7 +16884,7 @@ index 0f1c02e..beb522d 100644
      for (size_t i = 0; i < sizeof(NV2A_ACK) / sizeof(NV2A_ACK[0]); i++) {
          volatile uint32_t *r =
              (volatile uint32_t *)((char *)regs + NV2A_ACK[i].offset);
--        uint32_t mask = NV2A_ACK[i].busy_mask;
+-        uint32_t mask = NV2A_ACK[i].busy_mask, vbl = 0, v;
 -        if (flip_held && NV2A_ACK[i].offset == NV2A_ACK_PFB_FLUSH)
 +        uint32_t v;
 +        if (held && nv2a_is_intr_status(NV2A_ACK[i].offset))
@@ -16371,13 +16894,38 @@ index 0f1c02e..beb522d 100644
 -         * DPC's ack. Cleared here too, a pass that landed between the
 -         * vblank and the DPC's read of PMC_INTR_0 took the vblank away
 -         * from the DPC: no ack, no count, and the title's present at
--         * vblank slipped a frame. */
--        if (xbox_VblankAckHeld()) {
+-         * vblank slipped a frame.
+-         *
+-         * Asked only when a vblank bit is up, and once per call: this runs
+-         * every 256 push-buffer words and on every kickoff, and the
+-         * question reads the performance counter. Asked for each of the
+-         * six registers on every call it was 11% of the executor thread
+-         * in a JSRF level. */
+-        if (NV2A_ACK[i].offset == NV2A_ACK_PMC_INTR_0)
+-            vbl = NV2A_ACK_PMC_INTR_PCRTC;
+-        else if (NV2A_ACK[i].offset == NV2A_ACK_PCRTC_INTR_0)
+-            vbl = NV2A_ACK_PCRTC_INTR_VBLANK;
+         v = *r;
+-        if (!(v & mask))
+-            continue;
+-        /* A vblank bit not up when read is left alone: if it came up since,
+-         * it is a new vblank, and the next call asks about it. */
+-        if (!(v & vbl))
+-            mask &= ~vbl;
+-        else {
+-            if (held < 0)
+-                held = xbox_VblankAckHeld();
+-            if (held)
+-                mask &= ~vbl;
+-        }
+-        /* With software-method traps on, PGRAPH_INTR is write-1-to-clear
+-         * and only a trap sets it: its bits are the title's to acknowledge.
+-         * (A write here would fault on its read-only page, too.) */
+-        if (g_pgraph_trap_on > 0) {
+-            if (NV2A_ACK[i].offset == NV2A_ACK_PGRAPH_INTR)
+-                continue;
 -            if (NV2A_ACK[i].offset == NV2A_ACK_PMC_INTR_0)
--                mask &= ~NV2A_ACK_PMC_INTR_PCRTC;
--            else if (NV2A_ACK[i].offset == NV2A_ACK_PCRTC_INTR_0)
--                mask &= ~NV2A_ACK_PCRTC_INTR_VBLANK;
-+        v = *r;
+-                mask &= ~NV2A_ACK_PMC_INTR_PGRAPH;
 +        if (v & NV2A_ACK[i].busy_mask) {
 +            if (NV2A_ACK[i].offset == 0x008700) {
 +                InterlockedExchange(&s_pvideo_buffer, (LONG)(v & 0x11u));
@@ -16387,7 +16935,7 @@ index 0f1c02e..beb522d 100644
          }
 -        /* Interlocked: the vblank-ack thread and the guest change other
 -         * bits of the same word meanwhile. */
--        if (*r & mask)
+-        if (v & mask)
 -            InterlockedAnd((volatile LONG *)r, (LONG)~mask);
      }
 -}
@@ -16399,7 +16947,25 @@ index 0f1c02e..beb522d 100644
  }
  
  /* One word of the NV2A register file (offset from the register base), or NULL
-@@ -1453,20 +1562,7 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
+@@ -1681,7 +1772,7 @@ int xbox_Nv2aPgraphWaitAck(uint32_t timeout_ms)
+                 break;
+             /* Asked again every 2 ms, as below. */
+             if (!raised || now - raised >= 2000000u) {
+-                nv2a_ack_busy_bits(0);
++                xbox_Nv2aAckBusyBits();
+                 xbox_Nv2aRaiseGpuIrq();
+                 raised = now;
+             }
+@@ -1696,7 +1787,7 @@ int xbox_Nv2aPgraphWaitAck(uint32_t timeout_ms)
+             return 1;
+         /* This is the walker's thread, which answers D3D's kickoffs
+          * between commands; a title kicking off meanwhile waits on it. */
+-        nv2a_ack_busy_bits(0);
++        xbox_Nv2aAckBusyBits();
+         xbox_Nv2aRaiseGpuIrq();
+         if (WaitForSingleObject(g_pgraph_acked, 2) == WAIT_OBJECT_0)
+             return 1;
+@@ -1728,20 +1819,7 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
  {
      volatile uint32_t *regs = (volatile uint32_t *)param;
      while (!InterlockedCompareExchange(&g_nv2a_ack_stop, 0, 0)) {
@@ -16421,7 +16987,7 @@ index 0f1c02e..beb522d 100644
          for (size_t i = 0; i < sizeof(NV2A_IDLE) / sizeof(NV2A_IDLE[0]); i++) {
              volatile uint32_t *r =
                  (volatile uint32_t *)((char *)regs + NV2A_IDLE[i].offset);
-@@ -1487,7 +1583,14 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
+@@ -1762,7 +1840,14 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
           *
           * The advance now happens after the scan, further down, which is
           * also the only ordering that gives the title real back-pressure. */
@@ -16437,7 +17003,7 @@ index 0f1c02e..beb522d 100644
          dsp_ack_tick();
          poke_tick();
          counter_mirrors_tick();
-@@ -1515,8 +1618,9 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
+@@ -1790,8 +1875,9 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
              static uint32_t get_written = 0xFFFFFFFFu;  /* GET as we last left it */
              DWORD now_ms = GetTickCount();
              uint32_t put = *(volatile uint32_t *)((char *)regs + NV2A_USER_DMA_PUT);
@@ -16449,18 +17015,26 @@ index 0f1c02e..beb522d 100644
                  /* Survey the segment the title just submitted, once. */
                  {
                      extern void nv2a_pb_scan(uint32_t);
-@@ -1567,14 +1671,48 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
+@@ -1836,19 +1922,55 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
+                          * wrap, not a rewind: the scan follows the JUMP the
+                          * title left at the wrap. Without one, the ring is
+                          * taken to start at the lowest PUT seen. */
+-                        static uint32_t put_lo;
+-                        extern int nv2a_pb_scan_wrap(uint32_t, uint32_t);
++                        static uint32_t put_lo, put_hi;   /* [pb2] the ring's bounds */
+                         if (!put_lo || put < put_lo) put_lo = put;
++                        if (put > put_hi) put_hi = put;
+                         if (last_put && put > last_put) {
                              nv2a_pb_scan_segment(XBOX_CONTIG_BASE | (last_put & 0x0FFFFFFFu),
                                                   XBOX_CONTIG_BASE | (put      & 0x0FFFFFFFu));
-                         } else if (last_put && put < last_put) {
--                            if (put_hi > last_put)
--                                nv2a_pb_scan_segment(
--                                    XBOX_CONTIG_BASE | (last_put & 0x0FFFFFFFu),
--                                    XBOX_CONTIG_BASE | (put_hi   & 0x0FFFFFFFu));
--                            if (put > put_lo)
--                                nv2a_pb_scan_segment(
--                                    XBOX_CONTIG_BASE | (put_lo & 0x0FFFFFFFu),
--                                    XBOX_CONTIG_BASE | (put    & 0x0FFFFFFFu));
+-                        } else if (last_put && put < last_put
+-                                   && !nv2a_pb_scan_wrap(
+-                                          XBOX_CONTIG_BASE | (last_put & 0x0FFFFFFFu),
+-                                          XBOX_CONTIG_BASE | (put      & 0x0FFFFFFFu))
+-                                   && put > put_lo) {
+-                            nv2a_pb_scan_segment(XBOX_CONTIG_BASE | (put_lo & 0x0FFFFFFFu),
+-                                                 XBOX_CONTIG_BASE | (put    & 0x0FFFFFFFu));
++                        } else if (last_put && put < last_put) {
 +                            {                                 /* [pb2] whole ring */
 +                                extern volatile uint32_t g_pb_jump_target, g_pb_jump_seen;
 +                                static int old = -1;
@@ -16506,7 +17080,7 @@ index 0f1c02e..beb522d 100644
                          }
                      }
                      /* Periodic, because what the title submits at init is not
-@@ -1604,6 +1742,8 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
+@@ -1878,6 +2000,8 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
                      get_written = put;
                  }
                  last_put = put; last_put_ms = now_ms;
@@ -16515,7 +17089,7 @@ index 0f1c02e..beb522d 100644
                  /* GET as well as PUT. A title that stops submitting has either
                   * finished or is spinning on the GPU catching up, and only GET
                   * tells those apart -- D3D waits for GET to reach PUT before it
-@@ -1613,7 +1753,11 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
+@@ -1887,7 +2011,11 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
                   * in its device struct rather than assuming 0xFD800000, and
                   * mirroring the wrong block leaves it spinning on a GET that
                   * never moves. */
@@ -16528,7 +17102,7 @@ index 0f1c02e..beb522d 100644
                      uint32_t g = *(volatile uint32_t *)
                                   ((char *)regs + NV2A_USER_DMA_GET);
                      fprintf(stderr, "  [NV2A] DMA_PUT = 0x%08X  DMA_GET = "
-@@ -1650,6 +1794,8 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
+@@ -1924,6 +2052,8 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
          *(volatile uint32_t *)((uintptr_t)(XBOX_KERNEL_DATA_BASE + KDATA_TICK_COUNT)
                                 + g_memory_offset) = GetTickCount();
  
@@ -16537,7 +17111,7 @@ index 0f1c02e..beb522d 100644
          Sleep(0);  /* yield; the waiter is spinning on another core */
      }
      return 0;
-@@ -1729,6 +1875,17 @@ extern volatile uint32_t g_icall_trace_idx;
+@@ -2003,6 +2133,17 @@ extern volatile uint32_t g_icall_trace_idx;
  void recomp_abi_violation_log(uint32_t va, uint32_t ebx0, uint32_t esi0,
                                uint32_t edi0, uint32_t esp0)
  {
@@ -16555,7 +17129,7 @@ index 0f1c02e..beb522d 100644
      enum { SLOTS = 32 };
      static uint32_t seen[SLOTS];
      static uint64_t hits[SLOTS];
-@@ -2444,6 +2601,17 @@ static DWORD WINAPI xbox_watchdog_thread(LPVOID unused)
+@@ -2718,6 +2859,17 @@ static DWORD WINAPI xbox_watchdog_thread(LPVOID unused)
                  WD_NV2A(NV2A_PFIFO_DMA_PUT), WD_NV2A(NV2A_PFIFO_DMA_GET),
                  WD_NV2A(NV2A_PFIFO_REF), WD_NV2A(NV2A_PFIFO_DMA_SUBROUTINE));
  #undef WD_NV2A
@@ -16573,7 +17147,7 @@ index 0f1c02e..beb522d 100644
      }
  
      for (i = 0; i < 400 && esp; i++) {
-@@ -2471,11 +2639,15 @@ static DWORD WINAPI xbox_watchdog_thread(LPVOID unused)
+@@ -2745,11 +2897,15 @@ static DWORD WINAPI xbox_watchdog_thread(LPVOID unused)
      return 0;
  }
  
@@ -16589,7 +17163,7 @@ index 0f1c02e..beb522d 100644
      if (!secs || !*secs)
          return;
      s_watchdog_secs = (unsigned)atoi(secs);
-@@ -2494,6 +2666,166 @@ void xbox_WatchdogStart(void)
+@@ -2768,6 +2924,166 @@ void xbox_WatchdogStart(void)
          CloseHandle(h);
  }
  
@@ -16756,7 +17330,7 @@ index 0f1c02e..beb522d 100644
  /* SSE. 128 bits of architectural state, per-thread like the rest. */
  RECOMP_TLS RecompMmx g_mm0, g_mm1, g_mm2, g_mm3;
  RECOMP_TLS RecompMmx g_mm4, g_mm5, g_mm6, g_mm7;
-@@ -3229,7 +3561,7 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
+@@ -3503,7 +3819,7 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
          g_nv2a_memory = layout_commit_at((LPVOID)nv2a_native, XBOX_NV2A_SIZE);
          /* The pushbuffer survey rides on the same poll, so either
           * variable arms it. */
@@ -16765,7 +17339,7 @@ index 0f1c02e..beb522d 100644
          s_nv2a_trace = getenv("RECOMP_NV2A_TRACE") != NULL
                      || getenv("RECOMP_PB_SCAN") != NULL
                      || getenv("RECOMP_PB_EXEC") != NULL;
-@@ -3501,6 +3833,45 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
+@@ -3775,6 +4091,45 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
                  (int)((mirrors_ok + 1) * g_memory_size / (1024 * 1024)));
      }
  
@@ -16811,7 +17385,7 @@ index 0f1c02e..beb522d 100644
      /* Guest address space above the mirrors, for titles that ask for a specific
       * high address. RECOMP_EXT_VMA; a no-op without it. Straight after the
       * mirrors, while a fixed host address is still likely to be free. */
-@@ -3686,6 +4057,11 @@ void xbox_MemoryLayoutShutdown(void)
+@@ -3960,6 +4315,11 @@ void xbox_MemoryLayoutShutdown(void)
       * tiled alias, and every one of those comes back as "failed" while init
       * still returns TRUE because they are best-effort. The result is a layout
       * that looks initialised and has no device apertures at all. */
@@ -16823,7 +17397,7 @@ index 0f1c02e..beb522d 100644
      if (g_tiled_view) {
          UnmapViewOfFile(g_tiled_view);
          g_tiled_view = NULL;
-@@ -4154,44 +4530,134 @@ static void contig_take(uint32_t first, uint32_t n)
+@@ -4442,44 +4802,134 @@ static void contig_take(uint32_t first, uint32_t n)
          g_contig_first_free++;
  }
  
@@ -16982,7 +17556,7 @@ index 0f1c02e..beb522d 100644
  
      if (alignment < CONTIG_PAGE) alignment = CONTIG_PAGE;
      if (alignment & (alignment - 1)) {            /* round up to a power of 2 */
-@@ -4209,32 +4675,40 @@ uint32_t xbox_ContiguousAllocEx(uint32_t size, uint32_t alignment,
+@@ -4497,32 +4947,40 @@ uint32_t xbox_ContiguousAllocEx(uint32_t size, uint32_t alignment,
      if (limit > CONTIG_USABLE) limit = CONTIG_USABLE;
  
      contig_lock();
@@ -17043,7 +17617,7 @@ index 0f1c02e..beb522d 100644
      } else {
          uint32_t best = 0, run = 0;
          for (q = 0; q < CONTIG_USABLE; q++) {
-@@ -4325,13 +4799,19 @@ int xbox_ContiguousFree(uint32_t va)
+@@ -4613,13 +5071,19 @@ int xbox_ContiguousFree(uint32_t va)
          }
          return 0;
      }
@@ -17068,7 +17642,7 @@ index 0f1c02e..beb522d 100644
      contig_unlock();
      return 1;
  }
-@@ -4384,190 +4864,52 @@ uint32_t xbox_ContiguousInUseBytes(void)
+@@ -4672,190 +5136,52 @@ uint32_t xbox_ContiguousInUseBytes(void)
      return g_contig_pages_in_use * CONTIG_PAGE;
  }
  
@@ -17105,14 +17679,7 @@ index 0f1c02e..beb522d 100644
 - * window pages all the time and the effect buffer in RAM is still live. If one
 - * page holds live sound data in both copies, the APU picks RAM; this record
 - * cannot tell them apart.
-+ * So RAM gets numbers of its own, above anything the window can hand out:
-+ * RAM VA v is physical XBOX_RAM_PHYS_BASE + v. The number says which storage
-+ * it is, nothing has to be remembered, and a device resolves it back with
-+ * xbox_PhysIsRam. A view of RAM at XBOX_CONTIG_BASE + XBOX_RAM_PHYS_BASE
-+ * (mapped in xbox_MemoryLayoutInit) keeps the console's "physical P is at
-+ * 0x80000000 | P" true for these numbers too, for a title or a device model
-+ * that turns a physical address back into a pointer that way.
-  *
+- *
 - * Plain byte stores and loads. The APU thread may see a mark a voice-processor
 - * pass late (or a cleared one a pass early); the title fills a buffer after
 - * naming it and frees it after stopping the voice, so a stale read costs at
@@ -17124,11 +17691,7 @@ index 0f1c02e..beb522d 100644
 - * search finds the last slot starting at or below `va` and steps back over
 - * empty ones. Caller holds g_heap_lock (shared is enough). */
 -static int heap_block_at(uint32_t va)
-+ * Capped at 128 MB of RAM so every number stays below 0x10000000: the device
-+ * models and the pushbuffer walker mask physical addresses with 0x0FFFFFFF.
-+ * RAM above the cap keeps the identity, as before. */
-+static uint32_t ram_phys_span(void)
- {
+-{
 -    int lo = 0, hi = g_heap_block_count - 1, at = -1;
 -    while (lo <= hi) {
 -        int mid = lo + (hi - lo) / 2;
@@ -17145,13 +17708,10 @@ index 0f1c02e..beb522d 100644
 -        return (uint64_t)va < (uint64_t)g_heap_blocks[at].addr + g_heap_blocks[at].size ? at : -1;
 -    }
 -    return -1;
-+    return g_memory_size < XBOX_RAM_PHYS_MAX ? (uint32_t)g_memory_size
-+                                             : XBOX_RAM_PHYS_MAX;
- }
- 
+-}
+-
 -void xbox_PhysNoteRamName(uint32_t va)
-+uint32_t xbox_PhysFromRamVa(uint32_t va)
- {
+-{
 -    if (va >= XBOX_HEAP_BASE && va < XBOX_HEAP_TOP && va < XBOX_CONTIG_SIZE) {
 -        int i;
 -        g_phys_ram_named[va / CONTIG_PAGE] = 1;
@@ -17165,11 +17725,17 @@ index 0f1c02e..beb522d 100644
 -            g_heap_blocks[i].named = 1;
 -        ReleaseSRWLockShared(&g_heap_lock);
 -    }
-+    return va < ram_phys_span() ? XBOX_RAM_PHYS_BASE + va : va;
- }
- 
+-}
+-
 -/* Whether physical byte `pa` is RAM the title named, at byte precision.
-- *
++ * So RAM gets numbers of its own, above anything the window can hand out:
++ * RAM VA v is physical XBOX_RAM_PHYS_BASE + v. The number says which storage
++ * it is, nothing has to be remembered, and a device resolves it back with
++ * xbox_PhysIsRam. A view of RAM at XBOX_CONTIG_BASE + XBOX_RAM_PHYS_BASE
++ * (mapped in xbox_MemoryLayoutInit) keeps the console's "physical P is at
++ * 0x80000000 | P" true for these numbers too, for a title or a device model
++ * that turns a physical address back into a pointer that way.
+  *
 - * The page map says a heap page was named; a page is 4 KB and is shared.
 - * Def Jam: Fight for NY's six-channel mix buffer is a window allocation
 - * whose last 344 bytes share their physical page with a heap block that
@@ -17180,7 +17746,11 @@ index 0f1c02e..beb522d 100644
 - * block that was named. Bytes the heap table does not place in a block keep
 - * the page's answer, as before. */
 -int xbox_PhysRamNamedAt(uint32_t pa)
--{
++ * Capped at 128 MB of RAM so every number stays below 0x10000000: the device
++ * models and the pushbuffer walker mask physical addresses with 0x0FFFFFFF.
++ * RAM above the cap keeps the identity, as before. */
++static uint32_t ram_phys_span(void)
+ {
 -    int i, named;
 -    if (pa >= XBOX_CONTIG_SIZE || !g_phys_ram_named[pa / CONTIG_PAGE])
 -        return 0;
@@ -17189,8 +17759,10 @@ index 0f1c02e..beb522d 100644
 -    named = i < 0 || (!g_heap_blocks[i].free && g_heap_blocks[i].named);
 -    ReleaseSRWLockShared(&g_heap_lock);
 -    return named;
--}
--
++    return g_memory_size < XBOX_RAM_PHYS_MAX ? (uint32_t)g_memory_size
++                                             : XBOX_RAM_PHYS_MAX;
+ }
+ 
 -/* A heap page's physical number in the first RAM mirror.
 - *
 - * The record above cannot settle one case: a live heap block the title named
@@ -17214,7 +17786,7 @@ index 0f1c02e..beb522d 100644
 - * first mirror (a map too large for one) or RECOMP_PHYS_RAM_ALIAS=0 the name
 - * is the identity and the record above decides, as before. */
 -uint32_t xbox_PhysRamAlias(void)
-+int xbox_PhysIsRam(uint32_t phys)
++uint32_t xbox_PhysFromRamVa(uint32_t va)
  {
 -    static int alias = -1;
 -    if (alias < 0) {
@@ -17226,10 +17798,12 @@ index 0f1c02e..beb522d 100644
 -    }
 -    return alias && g_mirror_views[0] && g_memory_size >= XBOX_CONTIG_SIZE &&
 -           g_memory_size <= 2u * XBOX_CONTIG_SIZE ? (uint32_t)g_memory_size : 0;
--}
--
++    return va < ram_phys_span() ? XBOX_RAM_PHYS_BASE + va : va;
+ }
+ 
 -uint32_t xbox_PhysRamName(uint32_t va)
--{
++int xbox_PhysIsRam(uint32_t phys)
+ {
 -    if (va >= XBOX_HEAP_BASE && va < XBOX_HEAP_TOP && va < XBOX_CONTIG_SIZE) {
 -        uint32_t alias = xbox_PhysRamAlias();
 -        if (alias)
@@ -17291,7 +17865,7 @@ index 0f1c02e..beb522d 100644
  }
  
  
-@@ -4775,7 +5117,7 @@ void xbox_HeapFree(uint32_t xbox_va)
+@@ -5063,7 +5389,7 @@ void xbox_HeapFree(uint32_t xbox_va)
           * An emptied slot keeps its address: heap_block_at binary-searches
           * the table by address. */
          {
@@ -17300,7 +17874,7 @@ index 0f1c02e..beb522d 100644
              if (xbox_HeapReclaimEnabled()) {
                  while (n < g_heap_block_count && g_heap_blocks[n].size == 0) n++;
                  while (p >= 0 && g_heap_blocks[p].size == 0) p--;
-@@ -4789,12 +5131,7 @@ void xbox_HeapFree(uint32_t xbox_va)
+@@ -5077,12 +5403,7 @@ void xbox_HeapFree(uint32_t xbox_va)
                  g_heap_blocks[p].addr + g_heap_blocks[p].size == g_heap_blocks[i].addr) {
                  g_heap_blocks[p].size += g_heap_blocks[i].size;
                  g_heap_blocks[i].size = 0;
@@ -17314,10 +17888,10 @@ index 0f1c02e..beb522d 100644
          ReleaseSRWLockExclusive(&g_heap_lock);
          return;
 diff --git a/src/kernel/xbox_memory_layout.h b/src/kernel/xbox_memory_layout.h
-index dc7cd4b..c60c18b 100644
+index 60f52db..df98791 100644
 --- a/src/kernel/xbox_memory_layout.h
 +++ b/src/kernel/xbox_memory_layout.h
-@@ -210,26 +210,20 @@ uint32_t xbox_ContiguousAllocatedBytes(void);
+@@ -220,26 +220,20 @@ uint32_t xbox_ContiguousAllocatedBytes(void);
  /* One byte per 4 KB page of the window, nonzero while the page is allocated
   * (or claimed). Read without the arena lock; a device model's view. */
  const volatile uint8_t *xbox_ContiguousPageMap(void);
@@ -17777,7 +18351,7 @@ index 94c6b17..8488f3c 100644
  
          /* One done queue per pass, covering all three lists.
 diff --git a/src/usb/usb_gamepad.c b/src/usb/usb_gamepad.c
-index bd00f3f..d8525a6 100644
+index 1374888..751d8dc 100644
 --- a/src/usb/usb_gamepad.c
 +++ b/src/usb/usb_gamepad.c
 @@ -57,6 +57,112 @@ static uint8_t s_configuration[USB_GAMEPAD_MAX];
@@ -17934,7 +18508,7 @@ index bd00f3f..d8525a6 100644
      if ((setup->bmRequestType & 0x60u) == 0x40u) {   /* vendor */
          static const uint8_t xid_desc[16] = {
              0x10,           /* bLength                                  */
-@@ -563,6 +678,8 @@ int usb_gamepad_report(int pad, uint8_t *out, int max)
+@@ -810,6 +925,8 @@ int usb_gamepad_report(int pad, uint8_t *out, int max)
      uint8_t synth = synthetic_buttons();
      int i;
  
@@ -17943,10 +18517,10 @@ index bd00f3f..d8525a6 100644
      if (max < 20)
          return 0;
      memset(out, 0, 20);
-@@ -628,5 +745,91 @@ int usb_gamepad_report(int pad, uint8_t *out, int max)
-     out[18] = (uint8_t)(g->sThumbRY & 0xFF);
+@@ -877,5 +994,91 @@ int usb_gamepad_report(int pad, uint8_t *out, int max)
      out[19] = (uint8_t)((g->sThumbRY >> 8) & 0xFF);
      pad_script_apply(pad, out);
+     pad_movie_apply(pad, out);
 +    {                                       /* input latency probe */
 +        extern void xbox_LatInputChanged(void);
 +        static uint8_t last[4][18];
@@ -22158,10 +22732,10 @@ index a5b912c..303da19 100644
  /* Rows per displayed row: 2 for a 2x2 anti-aliased surface, else 1. */
  void xbox_FramebufferWindowSetAA(uint32_t sy);
 diff --git a/templates/runtime/recomp_types.h b/templates/runtime/recomp_types.h
-index 2a8437c..bb6620c 100644
+index d3433f0..10f3e60 100644
 --- a/templates/runtime/recomp_types.h
 +++ b/templates/runtime/recomp_types.h
-@@ -298,12 +298,18 @@ extern RECOMP_TLS uint32_t g_eflags; /* EFLAGS image: pushfd, popfd, calls */
+@@ -317,12 +317,18 @@ extern RECOMP_TLS uint32_t g_eflags; /* EFLAGS image: pushfd, popfd, calls */
   * touches it), so a pushfd after them reports the IF of the last popfd image:
   * set, unless the guest popped it clear. */
  #define RECOMP_EFL_WRITABLE 0x00247FD5u
@@ -22181,7 +22755,7 @@ index 2a8437c..bb6620c 100644
  }
  
  /* cpuid: out[0..3] = eax, ebx, ecx, edx for leaf `leaf` (subleaf unused).
-@@ -1407,6 +1413,14 @@ void xbox_GuestCpuPreempt(uint32_t va);
+@@ -1590,6 +1596,14 @@ void xbox_GuestCpuPreempt(uint32_t va);
      do { if (RECOMP_LOAD_RELAXED32(&g_xbox_guest_cpu_preempt)) \
               xbox_GuestCpuPreempt(va); } while (0)
  
@@ -22234,10 +22808,10 @@ index 21805df..3b2460e 100644
          return sections
  
 diff --git a/tools/recomp/__main__.py b/tools/recomp/__main__.py
-index 62df65c..6037f29 100644
+index d6b85e0..195ffd2 100644
 --- a/tools/recomp/__main__.py
 +++ b/tools/recomp/__main__.py
-@@ -285,6 +285,12 @@ def main():
+@@ -297,6 +297,12 @@ def main():
                               "a loop that makes no kernel call; it costs a "
                               "load and a branch per edge when the lock is "
                               "off. Off by default: edges stay bare")
@@ -22247,22 +22821,22 @@ index 62df65c..6037f29 100644
 +                             "on another thread or an interrupt (repeatable). "
 +                             "Its back edge yields the host CPU "
 +                             "(RECOMP_SPIN_WAIT) instead of spinning")
-     parser.add_argument("--seh-prolog", metavar="ADDR",
-                         help="Address of __SEH_prolog (hex). Auto-detected if omitted")
-     parser.add_argument("--seh-epilog", metavar="ADDR",
-@@ -364,6 +370,7 @@ def main():
+     parser.add_argument("--split-functions", type=int, metavar="LINES",
+                         default=0,
+                         help="Emit each function longer than LINES lines of "
+@@ -386,6 +392,7 @@ def main():
              "icall_sites.json"),
          back_edge_yield=args.back_edge_yield,
          entry_stubs=args.entry_stubs,
 +        spin_waits={int(v, 16) for v in args.spin_wait},
+         split_functions=args.split_functions,
      )
  
-     t_load = time.time() - t0
 diff --git a/tools/recomp/lifter.py b/tools/recomp/lifter.py
-index b2ce8f7..c1a02bc 100644
+index 02387bf..276c0e1 100644
 --- a/tools/recomp/lifter.py
 +++ b/tools/recomp/lifter.py
-@@ -2352,6 +2352,10 @@ class Lifter:
+@@ -2426,6 +2426,10 @@ class Lifter:
      def _lift_muldiv(self, insn, ops, m):
          if len(ops) < 1:
              return [f"/* {m}: no operand */"]
@@ -22271,9 +22845,9 @@ index b2ce8f7..c1a02bc 100644
 +        if m in ("div", "idiv") and (_operand_width(ops[0]) or 4) < 4:
 +            return self._lift_narrow_muldiv(ops, m)
          src = _fmt_operand_read(ops[0])
+         w = _operand_width(ops[0]) or 4
          if m == "mul":
-             return self._lift_product(ops, signed=False)
-@@ -2369,6 +2373,51 @@ class Lifter:
+@@ -2466,6 +2470,51 @@ class Lifter:
              ]
          return [f"/* {m}: unhandled */"]
  
@@ -22326,10 +22900,10 @@ index b2ce8f7..c1a02bc 100644
          if len(ops) < 2:
              return [f"/* shift: bad operands */"]
 diff --git a/tools/recomp/translator.py b/tools/recomp/translator.py
-index 87cb3b8..67c0ffe 100644
+index b4664f6..2d69d56 100644
 --- a/tools/recomp/translator.py
 +++ b/tools/recomp/translator.py
-@@ -485,7 +485,7 @@ def load_label_db(labels_json_path):
+@@ -487,7 +487,7 @@ def load_label_db(labels_json_path):
  _BACK_EDGE_GOTO_RE = re.compile(r"goto loc_([0-9A-Fa-f]{8});")
  
  
@@ -22338,7 +22912,7 @@ index 87cb3b8..67c0ffe 100644
      """The block's statements with every jump back to the block's start or
      earlier -- a loop's back edge -- calling RECOMP_BACK_EDGE first, the guest
      CPU's quantum check (templates/runtime/recomp_types.h): with the lock on,
-@@ -500,6 +500,11 @@ def _mark_back_edges(bb, stmts):
+@@ -502,6 +502,11 @@ def _mark_back_edges(bb, stmts):
          target = int(m.group(1), 16)
          if target > bb.start:
              return m.group(0)
@@ -22350,16 +22924,16 @@ index 87cb3b8..67c0ffe 100644
          return "{ RECOMP_BACK_EDGE(0x%08Xu); goto loc_%08X; }" % (va, target)
  
      out = None
-@@ -574,6 +579,8 @@ class FunctionTranslator:
+@@ -576,6 +581,8 @@ class FunctionTranslator:
          # The guest CPU's quantum check at every loop back edge
          # (RECOMP_BACK_EDGE), with --back-edge-yield; off, edges stay bare.
          self.back_edge_yield = False
 +        # Back edges that are spin-waits (--spin-wait): RECOMP_SPIN_WAIT.
 +        self.spin_waits = frozenset()
- 
-     def discover_static_indirect_targets(self, *, coalescing=False):
-         """Recover callbacks and the gap entries their bodies reference."""
-@@ -3423,8 +3430,8 @@ class FunctionTranslator:
+         # --split-functions: functions over this many lines of C become
+         # chunks (function_split.py); 0 leaves every function whole.
+         self.split_lines = 0
+@@ -3465,8 +3472,8 @@ class FunctionTranslator:
                                  edge_inits[var] = conds[None]
                              break
  
@@ -22370,26 +22944,28 @@ index 87cb3b8..67c0ffe 100644
  
              first = len(lines)
              for stmt in stmts:
-@@ -3575,12 +3582,13 @@ class BatchTranslator:
+@@ -3621,7 +3628,7 @@ class BatchTranslator:
                   trace_functions=None, force_returns=None,
                   coalesce_json_paths=None, protected_function_starts=None,
                   icall_sites_json_path=None, back_edge_yield=False,
--                 entry_stubs=False):
-+                 entry_stubs=False, spin_waits=None):
+-                 entry_stubs=False, split_functions=0):
++                 entry_stubs=False, spin_waits=None, split_functions=0):
          """back_edge_yield: RECOMP_BACK_EDGE at every loop back edge
          (--back-edge-yield; off by default). entry_stubs: an unresolved
-         target inside a function enters a copy of it (--entry-stubs)."""
+         target inside a function enters a copy of it (--entry-stubs).
+@@ -3629,6 +3636,7 @@ class BatchTranslator:
+         chunks (--split-functions; 0, the default, leaves them whole)."""
          self.xbe_path = xbe_path
          self.back_edge_yield = back_edge_yield
 +        self.spin_waits = frozenset(spin_waits or ())
          self.entry_stubs = entry_stubs
+         self.split_functions = split_functions
          # Per-site indirect-call targets. A saturated site reached more
-         # targets than the runtime records, so it is never guarded.
-@@ -3642,6 +3650,7 @@ class BatchTranslator:
+@@ -3691,6 +3699,7 @@ class BatchTranslator:
              trace_functions=trace_functions,
              force_returns=force_returns, icall_sites=self.icall_sites)
          self.translator.back_edge_yield = self.back_edge_yield
 +        self.translator.spin_waits = self.spin_waits
+         self.translator.split_lines = self.split_functions
          self.translator.protected_function_starts = set(
              protected_function_starts or ())
-         for explicit_helper in (seh_prolog, seh_epilog):

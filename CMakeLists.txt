@@ -11,7 +11,7 @@ set(CMAKE_C_STANDARD_REQUIRED ON)
 add_compile_definitions(WIN32_LEAN_AND_MEAN NOMINMAX)
 
 set(XBOXRECOMP_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../xboxrecomp" CACHE PATH
-    "Path to the xboxrecomp toolkit (v0.18.0 with its patches/ applied)")
+    "Path to the xboxrecomp toolkit (v0.19.0 with its patches/ applied)")
 add_subdirectory(${XBOXRECOMP_DIR} ${CMAKE_BINARY_DIR}/xboxrecomp)
 
 # CONFIGURE_DEPENDS so a re-lift that adds or removes a file is picked up
