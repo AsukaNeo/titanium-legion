@@ -43,6 +43,18 @@ index a47ab74..9ff32ff 100644
  Reference material (no code taken)
  -----------------------------------
  
+diff --git a/docs/runtime/environment-variables.md b/docs/runtime/environment-variables.md
+index 0ea48b3..47d2d07 100644
+--- a/docs/runtime/environment-variables.md
++++ b/docs/runtime/environment-variables.md
+@@ -155,6 +155,7 @@ See the [APU](../../src/apu/README.md) and [DirectSound](../../src/audio/README.
+ | `RECOMP_AUDIO_WAV=<path>` | off | Records exactly what the device is given. | `apu_core.c` |
+ | `RECOMP_AUDIO_WAV_SECS=N` | unlimited | Caps the recording. | `apu_core.c` |
+ | `RECOMP_MUTE=1` | off | Silences the device only; the mix, pacing and `RECOMP_AUDIO_WAV` carry on. | `apu_core.c` |
++| `RECOMP_APU_ORPHANS=0` | on | Leaves out voices that fell out of their voice list. DirectSound's idle-voice routine unlinks by its own list order, which runs ahead of the hardware's while the front end is trapped (a new voice's VOICE_ON waits in the queue); it could cut the voices after the one it removed out of the list, where they were never processed, never went idle and never trapped, and a title waiting on one of them froze (JSRF, after minutes of play). A voice the walk saw in a list, missing for two frames while the front end runs, and not removed by DirectSound (which links every voice it takes out to itself, active ones too) is put back at the end of its list, a lost chain whole and in its own link order, with an `[APU] ... fell out of the list` line (first 20). | `apu_vp.c` |
+ | `RECOMP_APU_HRTF` | on | `0` turns HRTF for 3D voices off. | `apu_vp.c` |
+ | `RECOMP_APU_MIXDOWN_ALL` | on | `0` limits the mixdown. | `apu_dsp.c` |
+ | `RECOMP_APU_DSP_ACK` | auto | DSP doorbell acknowledgement: `auto` derives it, `0`/`off` disables, or a list of addresses. | `apu_dsp.c` |
 diff --git a/src/apu/apu_core.c b/src/apu/apu_core.c
 index e54497f..8036034 100644
 --- a/src/apu/apu_core.c
@@ -289,7 +301,7 @@ index 3a3996f..115f6fe 100644
  static inline void stl_le_phys(void *as, hwaddr addr, uint32_t val) {
      (void)as;
 diff --git a/src/apu/apu_vp.c b/src/apu/apu_vp.c
-index 2f74341..118bc3c 100644
+index 2f74341..52c55dc 100644
 --- a/src/apu/apu_vp.c
 +++ b/src/apu/apu_vp.c
 @@ -73,6 +73,10 @@ static const struct {
@@ -369,25 +381,150 @@ index 2f74341..118bc3c 100644
                  set_notify_status(d, v, MCPX_HW_NOTIFIER_SSLA_DONE + ssl_index,
                                    NV1BA0_NOTIFICATION_STATUS_DONE_SUCCESS);
              }
-@@ -1797,6 +1804,9 @@ static void vp_trace_positions(MCPXAPUState *d)
+@@ -1797,6 +1804,126 @@ static void vp_trace_positions(MCPXAPUState *d)
      }
  }
  
 +/* [ap3] voice-list cycles cut short by the revisit guard */
 +volatile long apu_ap3_cycles;
++/* Voices that fell out of their list. DirectSound's idle-voice routine
++ * (JSRF sub_001A2E2E) unlinks a stopped buffer's voices by its own idea of
++ * the list order and links each removed voice to itself. Its order runs
++ * ahead of the hardware's: a buffer started while the front end is trapped
++ * is in DirectSound's list at once, but its VOICE_ON waits in the method
++ * queue (mcpx_apu_vp_write). If the routine removes the voice behind such a
++ * buffer, it writes the new voice's link, which nothing points at yet; the
++ * voice really before the removed one keeps pointing at it, the queued
++ * VOICE_ON then puts the new voice on top, and every voice after the removed
++ * one is cut off. The walk's self-link repair ends the loop but cannot know
++ * where the rest went, so they stay out: never processed, never idle, never
++ * trapped, and DirectSound waits on them for ever (JSRF froze after minutes
++ * of play, voice 0x52 active in no list). A voice the walk saw in a list,
++ * missing from it for two frames in a row while the front end runs, and not
++ * removed by DirectSound (removed ones link to themselves, active or not)
++ * is put back at the end of its list, a lost chain whole and in its own
++ * order. RECOMP_APU_ORPHANS=0 leaves them out. */
++static int8_t  s_last_list[MCPX_HW_MAX_VOICES];   /* list the walk last saw a voice in, -1 none */
++static uint8_t s_orphan_frames[MCPX_HW_MAX_VOICES];
++static int     s_orphan_fix = -1;
++
++static void vp_orphans_reset(void)
++{
++    memset(s_last_list, 0xFF, sizeof(s_last_list));
++    memset(s_orphan_frames, 0, sizeof(s_orphan_frames));
++}
++
++static uint16_t vp_link(MCPXAPUState *d, uint16_t v)
++{
++    return (uint16_t)voice_get_mask(d, v, NV_PAVS_VOICE_TAR_PITCH_LINK,
++                                    NV_PAVS_VOICE_TAR_PITCH_LINK_NEXT_VOICE_HANDLE);
++}
++
++static void vp_orphans(MCPXAPUState *d, const bool *seen)
++{
++    static unsigned relinked;
++    bool lost[MCPX_HW_MAX_VOICES] = {0}, pointed[MCPX_HW_MAX_VOICES] = {0};
++    int any = 0;
++
++    if (s_orphan_fix < 0) {
++        const char *e = getenv("RECOMP_APU_ORPHANS");
++        s_orphan_fix = !(e && e[0] == '0');
++        vp_orphans_reset();
++    }
++    if (!s_orphan_fix)
++        return;
++    AcquireSRWLockExclusive(&s_fe_lock);
++    if (fe_trapped(d)) {
++        /* DirectSound's routine may be halfway through its links. */
++        ReleaseSRWLockExclusive(&s_fe_lock);
++        return;
++    }
++    /* Lost: walked before, missing for two frames, and not linked to itself.
++     * DirectSound links every voice it takes out to itself -- all of a
++     * stopped buffer's voices, the ones still active too -- so those stay
++     * out. */
++    for (int v = 0; v < MCPX_HW_MAX_VOICES; v++) {
++        if (seen[v] || s_last_list[v] < 0) {
++            s_orphan_frames[v] = 0;
++            continue;
++        }
++        if (vp_link(d, (uint16_t)v) == v) {
++            s_last_list[v] = -1;
++            s_orphan_frames[v] = 0;
++            continue;
++        }
++        if (s_orphan_frames[v] < 2 && ++s_orphan_frames[v] < 2)
++            continue;
++        lost[v] = true;
++        any = 1;
++    }
++    if (any)
++        for (int v = 0; v < MCPX_HW_MAX_VOICES; v++) {
++            uint16_t n = lost[v] ? vp_link(d, (uint16_t)v) : 0xFFFF;
++            if (n < MCPX_HW_MAX_VOICES && lost[n] && s_last_list[n] == s_last_list[v])
++                pointed[n] = true;
++        }
++    /* Each lost chain goes back whole, in its own link order, after the end
++     * of its list: DirectSound's routine reads the order the voices were in,
++     * and putting them back one by one turned a chain round, so the next
++     * stop unlinked the wrong voice again. */
++    for (int head = 0; any && head < MCPX_HW_MAX_VOICES; head++) {
++        int list = s_last_list[head];
++        uint16_t t, tail = 0xFFFF, v, last = 0xFFFF;
++        int i, n = 0;
++
++        if (!lost[head] || pointed[head])
++            continue;
++        t = (uint16_t)d->regs[voice_list_regs[list].top];
++        for (i = 0; t != 0xFFFF && i < MCPX_HW_MAX_VOICES; i++) {
++            tail = t;
++            t = vp_link(d, t);
++        }
++        if (t != 0xFFFF)
++            continue;                       /* a loop for the walk to mend first */
++        if (tail == 0xFFFF)
++            d->regs[voice_list_regs[list].top] = (uint16_t)head;
++        else
++            voice_set_mask(d, tail, NV_PAVS_VOICE_TAR_PITCH_LINK,
++                           NV_PAVS_VOICE_TAR_PITCH_LINK_NEXT_VOICE_HANDLE, (uint32_t)head);
++        for (v = (uint16_t)head; v < MCPX_HW_MAX_VOICES && lost[v]
++                                 && s_last_list[v] == list; v = vp_link(d, v)) {
++            lost[v] = false;
++            s_orphan_frames[v] = 0;
++            last = v;
++            n++;
++        }
++        if (v != 0xFFFF)                    /* ends in a voice still listed, or one taken out */
++            voice_set_mask(d, last, NV_PAVS_VOICE_TAR_PITCH_LINK,
++                           NV_PAVS_VOICE_TAR_PITCH_LINK_NEXT_VOICE_HANDLE, 0xFFFF);
++        if (++relinked <= 20)
++            fprintf(stderr, "[APU] list %d: %d voice(s) from %04X to %04X fell out of"
++                            " the list: put back after %04X (%u)\n",
++                    list, n, head, last, tail, relinked);
++    }
++    ReleaseSRWLockExclusive(&s_fe_lock);
++}
 +
  void mcpx_apu_vp_frame(MCPXAPUState *d,
                          float mixbins[NUM_MIXBINS][NUM_SAMPLES_PER_FRAME])
  {
-@@ -1814,6 +1824,7 @@ void mcpx_apu_vp_frame(MCPXAPUState *d,
+@@ -1804,6 +1931,7 @@ void mcpx_apu_vp_frame(MCPXAPUState *d,
+      * after the voice trapped last time. */
+     uint16_t first_idle = 0xFFFF, next_idle = 0xFFFF;
+     bool past_last = d->vp.idle_trap_last == 0xFFFF;
++    bool seen[MCPX_HW_MAX_VOICES] = {0};    /* walked this frame (vp_orphans) */
+ 
+     memset(d->vp.sample_buf, 0, sizeof(d->vp.sample_buf));
+ 
+@@ -1814,6 +1942,7 @@ void mcpx_apu_vp_frame(MCPXAPUState *d,
          next = voice_list_regs[list].next;
  
          d->regs[current] = d->regs[top];
-+        uint32_t seen[(MCPX_HW_MAX_VOICES + 31) / 32] = { 0 };   /* [ap3] */
++        uint32_t ap3_seen[(MCPX_HW_MAX_VOICES + 31) / 32] = { 0 };   /* [ap3] */
          uint16_t prev = 0xFFFF;
  
          for (int i = 0; d->regs[current] != 0xFFFF; i++) {
-@@ -1823,6 +1834,20 @@ void mcpx_apu_vp_frame(MCPXAPUState *d,
+@@ -1823,6 +1952,22 @@ void mcpx_apu_vp_frame(MCPXAPUState *d,
              }
  
              uint16_t v = (uint16_t)d->regs[current];
@@ -396,18 +533,68 @@ index 2f74341..118bc3c 100644
 +             * the movie). Walking on until the 256-entry cap processes the
 +             * cycle over and over under d->lock; stop at the revisit. */
 +            if (v < MCPX_HW_MAX_VOICES) {
-+                if (seen[v >> 5] & (1u << (v & 31))) {
++                if (ap3_seen[v >> 5] & (1u << (v & 31))) {
 +                    long c = ++apu_ap3_cycles;
 +                    if (c <= 5)
 +                        fprintf(stderr, "[APU-LOOP] list %d revisits voice %u after %d (cycle %ld)\n",
 +                                list, (unsigned)v, i, c);
 +                    break;
 +                }
-+                seen[v >> 5] |= 1u << (v & 31);
++                ap3_seen[v >> 5] |= 1u << (v & 31);
++                seen[v] = true;
++                s_last_list[v] = (int8_t)list;
 +            }
              d->regs[next] = voice_get_mask(d, v, NV_PAVS_VOICE_TAR_PITCH_LINK,
                                 NV_PAVS_VOICE_TAR_PITCH_LINK_NEXT_VOICE_HANDLE);
              bool idle = !voice_get_mask(d, v, NV_PAVS_VOICE_PAR_STATE,
+@@ -1838,11 +1983,15 @@ void mcpx_apu_vp_frame(MCPXAPUState *d,
+              * reached, the idle voices behind it never reported, and the
+              * title spun waiting on one of them (JSRF froze after minutes of
+              * play, voice 0x17 behind 0x13 in the 3D list). An idle one is
+-             * cut out of the list here, as the routine meant; an active one
+-             * ends the walk. */
++             * cut out of the list here, as the routine meant, active or
++             * not: the routine takes out all of a stopped buffer's voices,
++             * the ones still active too, and ending the walk at an active
++             * one cut off the voices behind it for good, the one the title
++             * waited on among them (JSRF froze, 3D list 7 -> 3 -> 3, idle
++             * 0x21 behind 3 never reached). vp_orphans puts those back. */
+             if (d->regs[next] == v) {
+                 d->regs[next] = 0xFFFF;
+-                if (idle) {
++                {
+                     static unsigned healed;
+                     AcquireSRWLockExclusive(&s_fe_lock);
+                     if (voice_get_mask(d, v, NV_PAVS_VOICE_TAR_PITCH_LINK,
+@@ -1854,9 +2003,9 @@ void mcpx_apu_vp_frame(MCPXAPUState *d,
+                                            NV_PAVS_VOICE_TAR_PITCH_LINK_NEXT_VOICE_HANDLE,
+                                            0xFFFF);
+                         if (++healed <= 20)
+-                            fprintf(stderr, "[APU] list %d: idle voice %04X links to itself"
++                            fprintf(stderr, "[APU] list %d: %s voice %04X links to itself"
+                                             " but is still listed after %04X: unlinked (%u)\n",
+-                                    list, v, prev, healed);
++                                    list, idle ? "idle" : "active", v, prev, healed);
+                     }
+                     ReleaseSRWLockExclusive(&s_fe_lock);
+                     break;
+@@ -1881,6 +2030,8 @@ void mcpx_apu_vp_frame(MCPXAPUState *d,
+         }
+     }
+ 
++    vp_orphans(d, seen);
++
+     /* One trap at a time: a second idle voice in the same frame would
+      * overwrite FEDECPARAM before the ISR has read the first; the rest trap
+      * on later frames, once the ISR has resumed the front end. Each frame
+@@ -1969,6 +2120,7 @@ void mcpx_apu_vp_reset(MCPXAPUState *d)
+     memset(d->vp.submix_headroom, 0, sizeof(d->vp.submix_headroom));
+     memset((void *)d->vp.voice_locked, 0, sizeof(d->vp.voice_locked));
+     d->vp.idle_trap_last = 0xFFFF;
++    vp_orphans_reset();
+     for (int v = 0; v < MCPX_HW_MAX_VOICES; v++) {
+         hrtf_filter_init(&d->vp.filters[v].hrtf);
+     }
 diff --git a/src/apu/apu_xaudio2.c b/src/apu/apu_xaudio2.c
 index b1df825..5fd6b96 100644
 --- a/src/apu/apu_xaudio2.c
@@ -10371,7 +10558,7 @@ index 0000000..b5ae42b
 +#endif
 \ No newline at end of file
 diff --git a/src/kernel/nv2a_pb_exec.c b/src/kernel/nv2a_pb_exec.c
-index fa82d87..7481d65 100644
+index fa82d87..d557789 100644
 --- a/src/kernel/nv2a_pb_exec.c
 +++ b/src/kernel/nv2a_pb_exec.c
 @@ -32,12 +32,6 @@
@@ -10674,7 +10861,7 @@ index fa82d87..7481d65 100644
      if (!(param & NV097_CLEAR_COLOR_MASK))
          return;                            /* depth/stencil only */
      if (!s_gpu.color_offset || !s_gpu.pitch || !s_gpu.clip_h || bpp == 0)
-@@ -929,42 +1006,14 @@ static void clear_surface(uint32_t param)
+@@ -929,58 +1006,30 @@ static void clear_surface(uint32_t param)
              return;
          s_gpu.color_base = base;
      }
@@ -10721,13 +10908,18 @@ index fa82d87..7481d65 100644
 +            for (x = 0; x < cx1 - cx0; x++)
                  p[x] = s_gpu.clear_color;
          } else if (bpp == 2) {
-             /* The clear value is always given as A8R8G8B8; a 16-bit surface
-@@ -972,15 +1021,15 @@ static void clear_surface(uint32_t param)
-             uint16_t v = (uint16_t)(((s_gpu.clear_color >> 8) & 0xF800)
-                                   | ((s_gpu.clear_color >> 5) & 0x07E0)
-                                   | ((s_gpu.clear_color >> 3) & 0x001F));
+-            /* The clear value is always given as A8R8G8B8; a 16-bit surface
+-             * takes the same colour reduced to 5:6:5. */
+-            uint16_t v = (uint16_t)(((s_gpu.clear_color >> 8) & 0xF800)
+-                                  | ((s_gpu.clear_color >> 5) & 0x07E0)
+-                                  | ((s_gpu.clear_color >> 3) & 0x001F));
 -            uint16_t *p = (uint16_t *)row + s_gpu.clip_x;
 -            for (x = 0; x < s_gpu.clip_w; x++)
++            /* The clear value is in the surface's own format: a 16-bit
++             * surface gets it packed as R5G6B5 (upstream #410: Raw 2 clears
++             * its ring-mat light map with 0x0000FFFF = white; reduced from
++             * A8R8G8B8 it was cyan). */
++            uint16_t v = (uint16_t)s_gpu.clear_color;
 +            uint16_t *p = (uint16_t *)row + cx0;
 +            for (x = 0; x < cx1 - cx0; x++)
                  p[x] = v;
@@ -22799,6 +22991,143 @@ index d3433f0..d908bf1 100644
  /**
   * RECOMP_ICALL - Indirect call through the dispatch table.
   *
+diff --git a/tests/apu_vp/test_main.c b/tests/apu_vp/test_main.c
+index 78b1e94..8ba6423 100644
+--- a/tests/apu_vp/test_main.c
++++ b/tests/apu_vp/test_main.c
+@@ -22,6 +22,10 @@
+  *     on an idle voice, beside the ISR taking that voice out of its list.
+  *   - self_linked_*: an idle voice the ISR had linked to itself but left
+  *     reachable took every trap, and the idle voices after it never got one.
++ *   - active_self_link_*: the walk ended at an active voice linked to
++ *     itself, so the voices behind it were never reached or trapped.
++ *   - lost_chain_*: voices cut off from their list stayed out for good, or
++ *     went back one by one in handle order (RECOMP_APU_ORPHANS).
+  *
+  * Run with: ctest --test-dir <build> */
+ #include "../../src/apu/apu_vp.c"
+@@ -505,6 +509,102 @@ static void self_linked_idle_voice_is_cut_out(void)
+           "0x13 still links to the self-linked 0x17");
+ }
+ 
++/* The 12-06 JSRF freeze: 3D list 7 -> 3 -> 0x21 -> 0x1B. DirectSound stops
++ * the buffer that owns voice 3 and links 3 to itself while 3 is still
++ * active, but 7 keeps pointing at it. The walk ended at an active
++ * self-linked voice, so 0x21 and 0x1B were never reached again; 0x21 is
++ * the idle voice the title waits on, and the orphan pass would not put
++ * them back while the list still looped. Voice 3 must be cut out and 0x21
++ * trapped. */
++static void active_self_link_frees_the_rest(void)
++{
++    static MCPXAPUState d;
++    static float mixbins[NUM_MIXBINS][NUM_SAMPLES_PER_FRAME];
++    static const uint16_t chain[4] = { 0x07, 0x03, 0x21, 0x1B };
++    int trapped = 0;
++
++    memset(s_ram, 0, RAM_SIZE);
++    memset(&d, 0, sizeof(d));
++    vp_orphans_reset();
++    d.regs[NV_PAPU_VPVADDR] = VOICE_BASE;
++    d.regs[NV_PAPU_VPSGEADDR] = SGE_BASE;
++    d.regs[NV_PAPU_FETFORCE1] = NV_PAPU_FETFORCE1_SE2FE_IDLE_VOICE;
++    d.regs[NV_PAPU_TVL2D] = 0xFFFF;
++    d.regs[NV_PAPU_TVL3D] = chain[0];
++    d.regs[NV_PAPU_TVLMP] = 0xFFFF;
++    d.vp.idle_trap_last = 0xFFFF;
++    for (int i = 0; i < 4; i++) {
++        voice_set_mask(&d, chain[i], NV_PAVS_VOICE_TAR_PITCH_LINK,
++                       NV_PAVS_VOICE_TAR_PITCH_LINK_NEXT_VOICE_HANDLE,
++                       i < 3 ? chain[i + 1] : 0xFFFF);
++        if (chain[i] != 0x21) {     /* active, paused so they stay active */
++            voice_set_mask(&d, chain[i], NV_PAVS_VOICE_PAR_STATE,
++                           NV_PAVS_VOICE_PAR_STATE_ACTIVE_VOICE, 1);
++            voice_set_mask(&d, chain[i], NV_PAVS_VOICE_PAR_STATE,
++                           NV_PAVS_VOICE_PAR_STATE_PAUSED, 1);
++        }
++    }
++    mcpx_apu_vp_frame(&d, mixbins);                 /* the walk sees all four */
++    d.regs[NV_PAPU_FECTL] &= ~NV_PAPU_FECTL_FEMETHMODE;
++    d.vp.idle_trap_last = 0xFFFF;
++
++    voice_set_mask(&d, 0x03, NV_PAVS_VOICE_TAR_PITCH_LINK,
++                   NV_PAVS_VOICE_TAR_PITCH_LINK_NEXT_VOICE_HANDLE, 0x03);
++    for (int f = 0; f < 6 && !trapped; f++) {
++        mcpx_apu_vp_frame(&d, mixbins);
++        if ((d.regs[NV_PAPU_FECTL] & NV_PAPU_FECTL_FEMETHMODE)
++                == NV_PAPU_FECTL_FEMETHMODE_TRAPPED) {
++            trapped = d.regs[NV_PAPU_FEDECPARAM] == 0x21;
++            d.regs[NV_PAPU_FECTL] &= ~NV_PAPU_FECTL_FEMETHMODE;
++        }
++    }
++    CHECK(trapped, "idle voice 0x21 behind active self-linked voice 3 never trapped");
++    CHECK(vp_link(&d, 0x07) != 0x03,
++          "voice 7 still links to voice 3, which DirectSound took out");
++}
++
++/* 2D list 0x10 -> 0x2C -> 0x2B -> 0x2A, all active. Then 0x10 stops
++ * pointing at 0x2C (DirectSound unlinked by its own order and wrote the
++ * wrong voice's link): 0x2C, 0x2B and 0x2A are in no list, so they are
++ * never processed again. They must go back after the end of the list,
++ * whole and in their own order, not one by one in handle order. */
++static void lost_chain_goes_back_whole(void)
++{
++    static MCPXAPUState d;
++    static float mixbins[NUM_MIXBINS][NUM_SAMPLES_PER_FRAME];
++    static const uint16_t chain[4] = { 0x10, 0x2C, 0x2B, 0x2A };
++
++    memset(s_ram, 0, RAM_SIZE);
++    memset(&d, 0, sizeof(d));
++    vp_orphans_reset();
++    d.regs[NV_PAPU_VPVADDR] = VOICE_BASE;
++    d.regs[NV_PAPU_VPSGEADDR] = SGE_BASE;
++    d.regs[NV_PAPU_TVL2D] = chain[0];
++    d.regs[NV_PAPU_TVL3D] = 0xFFFF;
++    d.regs[NV_PAPU_TVLMP] = 0xFFFF;
++    d.vp.idle_trap_last = 0xFFFF;
++    for (int i = 0; i < 4; i++) {
++        voice_set_mask(&d, chain[i], NV_PAVS_VOICE_TAR_PITCH_LINK,
++                       NV_PAVS_VOICE_TAR_PITCH_LINK_NEXT_VOICE_HANDLE,
++                       i < 3 ? chain[i + 1] : 0xFFFF);
++        voice_set_mask(&d, chain[i], NV_PAVS_VOICE_PAR_STATE,
++                       NV_PAVS_VOICE_PAR_STATE_ACTIVE_VOICE, 1);
++        voice_set_mask(&d, chain[i], NV_PAVS_VOICE_PAR_STATE,
++                       NV_PAVS_VOICE_PAR_STATE_PAUSED, 1);
++    }
++    mcpx_apu_vp_frame(&d, mixbins);                 /* the walk sees all four */
++
++    voice_set_mask(&d, 0x10, NV_PAVS_VOICE_TAR_PITCH_LINK,
++                   NV_PAVS_VOICE_TAR_PITCH_LINK_NEXT_VOICE_HANDLE, 0xFFFF);
++    for (int f = 0; f < 4; f++)
++        mcpx_apu_vp_frame(&d, mixbins);
++    for (int i = 0; i < 3; i++)
++        CHECK(vp_link(&d, chain[i]) == chain[i + 1],
++              "voice 0x%X links to 0x%X, expected 0x%X: the lost chain did not go"
++              " back whole", chain[i], vp_link(&d, chain[i]), chain[i + 1]);
++    CHECK(vp_link(&d, 0x2A) == 0xFFFF, "the list does not end at 0x2A");
++}
++
+ int main(void)
+ {
+     s_ram = (uint8_t *)calloc(1, RAM_SIZE);
+@@ -520,6 +620,8 @@ int main(void)
+     ssl_empty_list_passes_on();
+     fe_methods_wait_while_trapped();
+     self_linked_idle_voice_is_cut_out();
++    active_self_link_frees_the_rest();
++    lost_chain_goes_back_whole();
+ 
+     free(s_ram);
+     if (s_failures) {
+@@ -533,6 +635,8 @@ int main(void)
+          "idle-voice traps take turns; "
+          "a stream voice passes through an empty segment list; "
+          "methods wait while the front end is trapped; "
+-         "a self-linked idle voice is cut out of its list.");
++         "a self-linked idle voice is cut out of its list; "
++         "an active voice DirectSound took out frees the voices behind it; "
++         "a chain cut off from its list goes back whole.");
+     return 0;
+ }
 diff --git a/tests/atomic_xchg/CMakeLists.txt b/tests/atomic_xchg/CMakeLists.txt
 new file mode 100644
 index 0000000..2fb7e3d
@@ -22946,6 +23275,151 @@ index 0000000..3903693
 +    fails += race(16);
 +    fails += race(8);
 +    return fails ? 1 : 0;
++}
+diff --git a/tests/nv2a_ffp_backend/CMakeLists.txt b/tests/nv2a_ffp_backend/CMakeLists.txt
+index 4c70351..dc92be2 100644
+--- a/tests/nv2a_ffp_backend/CMakeLists.txt
++++ b/tests/nv2a_ffp_backend/CMakeLists.txt
+@@ -14,8 +14,10 @@ add_executable(nv2a-present-sync-test nv2a_present_sync_test.c
+ add_executable(nv2a-backend-contract-test nv2a_backend_contract_test.c
+     ${NV2A_BACKEND_FIXTURE} ${NV2A_BACKEND_TEST_SOURCES})
+ add_executable(nv2a-clear-present-test nv2a_clear_present_test.c ${NV2A_BACKEND_TEST_SOURCES})
++add_executable(nv2a-clear16-test nv2a_clear16_test.c
++    ${NV2A_BACKEND_FIXTURE} ${NV2A_BACKEND_TEST_SOURCES})
+ foreach(target nv2a-ffp-backend-test nv2a-present-sync-test
+-        nv2a-backend-contract-test nv2a-clear-present-test)
++        nv2a-backend-contract-test nv2a-clear-present-test nv2a-clear16-test)
+     target_include_directories(${target} PRIVATE ../../src/kernel ../../src)
+     if(MSVC)
+         target_compile_definitions(${target} PRIVATE _CRT_SECURE_NO_WARNINGS)
+@@ -26,6 +28,7 @@ endforeach()
+ add_test(NAME nv2a-ffp-backend COMMAND nv2a-ffp-backend-test)
+ add_test(NAME nv2a-backend-contract COMMAND nv2a-backend-contract-test)
+ add_test(NAME nv2a-clear-present COMMAND nv2a-clear-present-test)
++add_test(NAME nv2a-clear16 COMMAND nv2a-clear16-test)
+ add_test(NAME nv2a-present-sync COMMAND nv2a-present-sync-test
+          "${CMAKE_CURRENT_BINARY_DIR}/nv2a-present-sync-")
+ set_tests_properties(nv2a-present-sync PROPERTIES ENVIRONMENT
+diff --git a/tests/nv2a_ffp_backend/nv2a_clear16_test.c b/tests/nv2a_ffp_backend/nv2a_clear16_test.c
+new file mode 100644
+index 0000000..9b4826d
+--- /dev/null
++++ b/tests/nv2a_ffp_backend/nv2a_clear16_test.c
+@@ -0,0 +1,115 @@
++/* A colour clear of a 16-bit surface on the executor's own (CPU) path: the
++ * SET_COLOR_CLEAR_VALUE word is already in the surface's format, so an
++ * R5G6B5 surface gets its low 16 bits as they are. Reducing the word from
++ * A8R8G8B8 instead turned 0x0000FFFF (white) into 0x07FF (cyan). The fixture
++ * is bound without a clear hook, so clears stay on the CPU path. */
++#include <stddef.h>
++#include <stdint.h>
++#include <stdio.h>
++#include <string.h>
++
++#include "nv2a_backend_fixture.h"
++
++#define MEM_BYTES 0x10000u
++#define LINEAR_AT 0x8000u
++#define SWIZZLED_AT 0x9000u
++#define GUARD 0xA5A5u
++
++static uint8_t s_mem[MEM_BYTES];
++static int s_fail;
++
++#define CHECK(c) do { if (!(c)) { \
++    fprintf(stderr, "FAIL line %d: %s\n", __LINE__, #c); s_fail = 1; \
++} } while (0)
++
++ptrdiff_t xbox_GetMemoryOffset(void) { return (ptrdiff_t)s_mem; }
++uint32_t g_xbox_image_lo, g_xbox_image_hi;
++uint32_t g_xbox_stack_base, g_xbox_stack_size;
++uint32_t xbox_ContiguousAllocatedBytes(void) { return 0; }
++void xbox_FramebufferWindowSet(uint32_t va, uint32_t pitch) { (void)va; (void)pitch; }
++void xbox_FramebufferWindowSetAA(uint32_t sy) { (void)sy; }
++uint32_t xbox_Nv2aFenceWordVa(void) { return 0; }
++int nv2a_pb_dma_walk(void) { return 1; }
++void xbox_FramebufferWindowStart(void) {}
++void xbox_FramebufferWindowFrameStats(uint32_t draws) { (void)draws; }
++void xbox_Nv2aFrameCounterFlip(void) {}
++int nv2a_pb_scan_in_call(void) { return 0; }
++uint32_t xbox_VblankCount(void) { return 0; }
++uint64_t xbox_HostNowNs(void) { return 0; }
++uint32_t xbox_Nv2aFrameCountersOwned(void) { return 0; }
++void xbox_FramebufferWindowPresent(uint32_t va, uint32_t pitch) { (void)va; (void)pitch; }
++/* The software-method trap (RECOMP_PGRAPH_TRAP): never raised here. */
++int xbox_Nv2aPgraphRaise(uint32_t addr, uint32_t data) { (void)addr; (void)data; return 0; }
++int xbox_Nv2aPgraphWaitAck(uint32_t timeout_ms) { (void)timeout_ms; return 1; }
++volatile uint32_t *xbox_Nv2aRegPtr(uint32_t offset) { (void)offset; return NULL; }
++
++extern void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param);
++static void method(uint32_t number, uint32_t value) { nv2a_pb_exec_method(0, number, value); }
++
++static uint16_t px16(uint32_t address)
++{
++    uint16_t v;
++    memcpy(&v, s_mem + address, sizeof v);
++    return v;
++}
++
++static void fill16(uint32_t address, uint32_t count, uint16_t value)
++{
++    for (uint32_t i = 0; i < count; i++)
++        memcpy(s_mem + address + i * 2u, &value, sizeof value);
++}
++
++/* 4x4 R5G6B5, pitch 8; the row after it must stay untouched. */
++static void clear_linear(uint32_t value, uint16_t want)
++{
++    fill16(LINEAR_AT, 4 * 4 + 4, GUARD);
++    method(0x0208, 0x0103);             /* R5G6B5, pitch layout */
++    method(0x0200, 4u << 16);           /* clip x 0, w 4 */
++    method(0x0204, 4u << 16);           /* clip y 0, h 4 */
++    method(0x020C, 8);                  /* colour pitch */
++    method(0x0210, LINEAR_AT);
++    method(0x1D90, value);              /* SET_COLOR_CLEAR_VALUE */
++    method(0x1D94, 0xF0);               /* CLEAR_SURFACE: colour */
++    for (uint32_t i = 0; i < 16; i++)
++        CHECK(px16(LINEAR_AT + i * 2u) == want);
++    for (uint32_t i = 16; i < 20; i++)
++        CHECK(px16(LINEAR_AT + i * 2u) == GUARD);
++}
++
++/* 4x4 R5G6B5, swizzled (Morton order): every texel is the same value. */
++static void clear_swizzled(uint32_t value, uint16_t want)
++{
++    fill16(SWIZZLED_AT, 4 * 4 + 4, GUARD);
++    method(0x0208, 0x0203 | (2u << 16) | (2u << 24));
++    method(0x0200, 4u << 16);
++    method(0x0204, 4u << 16);
++    method(0x020C, 8);
++    method(0x0210, SWIZZLED_AT);
++    method(0x1D90, value);
++    method(0x1D94, 0xF0);
++    for (uint32_t i = 0; i < 16; i++)
++        CHECK(px16(SWIZZLED_AT + i * 2u) == want);
++    for (uint32_t i = 16; i < 20; i++)
++        CHECK(px16(SWIZZLED_AT + i * 2u) == GUARD);
++}
++
++int main(void)
++{
++    Nv2aBackendFixture fixture;
++
++    nv2a_backend_fixture_init(&fixture);
++    fixture.backend.clear = NULL;       /* clears stay on the CPU path */
++    nv2a_backend_register(nv2a_backend_fixture_bind(&fixture));
++
++    clear_linear(0x0000FFFFu, 0xFFFF);  /* white, not 0x07FF cyan */
++    clear_linear(0x0000F800u, 0xF800);  /* red */
++    clear_linear(0x000007E0u, 0x07E0);  /* green */
++    clear_swizzled(0x0000FFFFu, 0xFFFF);
++    clear_swizzled(0x0000001Fu, 0x001F);  /* blue */
++    CHECK(fixture.clears == 0);
++
++    nv2a_backend_register(NULL);
++    if (!s_fail)
++        puts("NV2A 16-bit colour clear: ok");
++    return s_fail;
 +}
 diff --git a/tools/disasm/disasm.py b/tools/disasm/disasm.py
 index 21805df..3b2460e 100644
