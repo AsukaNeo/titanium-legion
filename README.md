@@ -2,6 +2,13 @@
   <img src="assets/titanium-legion-logo-credit.png" alt="Titanium Legion" width="480">
 </p>
 
+<p align="center">
+  <a href="https://github.com/AsukaNeo/titanium-legion/releases">Releases</a>
+  &nbsp;·&nbsp; <a href="https://github.com/AsukaNeo/titanium-legion/issues">Report a bug</a>
+  &nbsp;·&nbsp; <a href="#more-ports">More ports</a>
+  &nbsp;·&nbsp; <a href="https://ko-fi.com/asukaneo">Support on Ko-fi</a>
+</p>
+
 # Titanium Legion
 
 A static recompilation of *Steel Battalion* (Xbox) on xboxrecomp.
@@ -290,6 +297,28 @@ they land in `screenshots/`.
   and only lamps past the first four (or two at once) count as the systems
   booting: an eject press lit lamp 0 at the checklist, and the prompt went
   away with the checklist still up.
+
+## More ports
+
+The other Xbox games I've recompiled to run natively on Windows. Each one
+needs your own copy of the game.
+
+| Port | Plays |
+|---|---|
+| [Exonerated](https://github.com/AsukaNeo/Exonerated) | *Deathrow* |
+| [Aggro Royale](https://github.com/AsukaNeo/aggro-royale) | *Aggressive Inline* |
+| [Famous Biker 2](https://github.com/AsukaNeo/famous-biker-2) | *Dave Mirra Freestyle BMX 2* |
+| [BMX After Dark](https://github.com/AsukaNeo/bmx-after-dark) | *BMX XXX* |
+| [AgesGT Offline](https://github.com/AsukaNeo/agesgt-offline) | *Sega GT Online* |
+
+All of them, new ones included, are listed at
+[github.com/AsukaNeo](https://github.com/AsukaNeo). In the game,
+**Settings > About** has the same links.
+
+## Support
+
+If you'd like to support this and the other ports, you can buy me a coffee on
+[Ko-fi](https://ko-fi.com/asukaneo).
 
 ## Credits
 
