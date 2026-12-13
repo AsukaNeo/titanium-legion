@@ -9,6 +9,11 @@
   &nbsp;·&nbsp; <a href="https://ko-fi.com/asukaneo">Support on Ko-fi</a>
 </p>
 
+<p align="center">
+  <a href="https://decompbuddy.com/games/steel-battalion-titanium-legion-xbox"><img alt="Listed on Decomp Buddy" src="https://decompbuddy.com/badge.svg"></a>
+  <a href="https://decompbuddy.com/games/steel-battalion-titanium-legion-xbox?install"><img alt="Install With Decomp Buddy" src="https://decompbuddy.com/install-button.svg"></a>
+</p>
+
 # Titanium Legion
 
 A static recompilation of *Steel Battalion* (Xbox) on xboxrecomp.
