@@ -1,0 +1,15 @@
+; The settings menu's look, linked into the exe as RECOMP_THEME
+; (xboxrecomp src/video/fb_present.c, theme_load). The layout and fonts
+; are the same in every AsukaNeo port; the logo is black and white, so
+; the accent is a cockpit display's amber.
+accent  = #E8A020
+panel   = #0C0C0C
+side    = #000000
+select  = #3A2A0A
+text    = #D2D2D2
+dim     = #84848A
+value   = #FFFFFF
+hot     = #FFC04A
+font    = Segoe UI
+heading = Bahnschrift
+caps    = 1

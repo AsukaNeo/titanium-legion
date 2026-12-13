@@ -18848,24 +18848,36 @@ index 18291d7..f749543 100644
 +
  #endif /* XBOX_USB_GAMEPAD_H */
 diff --git a/src/video/CMakeLists.txt b/src/video/CMakeLists.txt
-index 3fafbe7..8043157 100644
+index 3fafbe7..0b1fe9d 100644
 --- a/src/video/CMakeLists.txt
 +++ b/src/video/CMakeLists.txt
-@@ -3,6 +3,8 @@ add_library(xbox_video STATIC
+@@ -3,6 +3,9 @@ add_library(xbox_video STATIC
      video_player.c
      video_pump.c
      fb_present.c
 +    fb_about.c
++    fb_ui.c
 +    pvideo_overlay.c
  )
  target_include_directories(xbox_video PUBLIC
      ${CMAKE_CURRENT_SOURCE_DIR}
+@@ -11,6 +14,10 @@ target_include_directories(xbox_video PUBLIC
+ # xbox_input: the windows record keys in its key table (keyboard.c).
+ # xbox_nv2a: the window scans out the PVIDEO overlay (nv2a_mmio_hook.c).
+ target_link_libraries(xbox_video PUBLIC xbox_input xbox_nv2a)
++# fb_ui.c: the menus' drawn controls, anti-aliased with GDI+.
++if(WIN32)
++    target_link_libraries(xbox_video PUBLIC gdiplus)
++endif()
+ if(TARGET xbox_d3d8)
+     target_link_libraries(xbox_video PUBLIC xbox_d3d8)
+ endif()
 diff --git a/src/video/fb_about.c b/src/video/fb_about.c
 new file mode 100644
-index 0000000..606d86b
+index 0000000..dbc2539
 --- /dev/null
 +++ b/src/video/fb_about.c
-@@ -0,0 +1,167 @@
+@@ -0,0 +1,186 @@
 +/* fb_about.c - the settings menu's About tab (fb_present.c).
 + *
 + * The tab lists the other ports by the same author and where to report a
@@ -18883,7 +18895,9 @@ index 0000000..606d86b
 +#include <stdio.h>
 +#include <string.h>
 +#ifdef _WIN32
++#ifndef WIN32_LEAN_AND_MEAN
 +#define WIN32_LEAN_AND_MEAN
++#endif
 +#include <windows.h>
 +#include <shellapi.h>
 +#endif
@@ -18941,6 +18955,23 @@ index 0000000..606d86b
 +    if (me && k == n++) return K_PAGE;
 +    if (me && k == n++) return K_BUG;
 +    return K_NONE;
++}
++
++const char *fb_about_name(const char *fallback)
++{
++    const struct port *me = self();
++    return me ? me->name : fallback;
++}
++
++const char *fb_about_group(int k)
++{
++    const struct port *p = NULL;
++    switch (row_kind(k, &p)) {
++    case K_PORT: case K_ALL: return "More ports";
++    case K_KOFI:             return "Support";
++    case K_PAGE: case K_BUG: return "This game";
++    default:                 return NULL;
++    }
 +}
 +
 +int fb_about_count(void)
@@ -19035,10 +19066,10 @@ index 0000000..606d86b
 +}
 diff --git a/src/video/fb_about.h b/src/video/fb_about.h
 new file mode 100644
-index 0000000..c71d98c
+index 0000000..273dcb8
 --- /dev/null
 +++ b/src/video/fb_about.h
-@@ -0,0 +1,33 @@
+@@ -0,0 +1,37 @@
 +/* fb_about.h - the settings menu's About tab: this game's version and
 + * project page, the other ports by the same author, and the support link.
 + * Nothing here runs unless the player opens the tab and picks a row. */
@@ -19053,6 +19084,10 @@ index 0000000..c71d98c
 +extern "C" {
 +#endif
 +
++/* This game's name as players know it ("Famous Biker 2"), or fallback. */
++const char *fb_about_name(const char *fallback);
++/* The small heading row k sits under, or NULL. */
++const char *fb_about_group(int k);
 +/* The rows the tab shows, 0..count-1. */
 +int fb_about_count(void);
 +/* Row k's label, and its value text (right-hand column) in value. */
@@ -19073,7 +19108,7 @@ index 0000000..c71d98c
 +#endif
 +#endif
 diff --git a/src/video/fb_present.c b/src/video/fb_present.c
-index cee70c0..56889a1 100644
+index cee70c0..061428e 100644
 --- a/src/video/fb_present.c
 +++ b/src/video/fb_present.c
 @@ -7,28 +7,84 @@
@@ -19172,7 +19207,7 @@ index cee70c0..56889a1 100644
  /* Which keys are down, for the pad stand-in in src/input: this window
   * records them in the shared key table (src/input/keyboard.c).
   *
-@@ -37,16 +93,28 @@
+@@ -37,16 +93,31 @@
   * drawing through GDI never sees it change. The window that has the focus
   * is the thing that receives the keys, so that is what has to remember
   * them. */
@@ -19184,6 +19219,9 @@ index cee70c0..56889a1 100644
 -#include "../nv2a/nv2a_mmio_hook.h"
 +#include "keyboard.h"
 +#include "fb_about.h"
++#include "fb_ui.h"
++
++#include <ctype.h>
 +
 +/* The largest render scale: an NV2A surface is at most 2048 pixels on a side
 + * and a D3D11 texture at most 16384 (D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION),
@@ -19207,7 +19245,7 @@ index cee70c0..56889a1 100644
  static uint32_t      s_fb_va, s_fb_pitch, s_fb_width = 640, s_fb_height = 480;
  static uint32_t     *s_rgb;           /* converted 32-bit copy for GDI */
  
-@@ -65,68 +133,52 @@ static uint32_t     *s_present[2];
+@@ -65,68 +136,52 @@ static uint32_t     *s_present[2];
  static LONG          s_present_idx = -1;   /* -1 until the first flip */
  static SRWLOCK       s_present_lock = SRWLOCK_INIT;
  
@@ -19322,7 +19360,7 @@ index cee70c0..56889a1 100644
  }
  
  void xbox_FramebufferWindowSet(uint32_t fb_va, uint32_t pitch)
-@@ -201,16 +253,20 @@ void xbox_FramebufferWindowPresent(uint32_t fb_va, uint32_t pitch)
+@@ -201,16 +256,20 @@ void xbox_FramebufferWindowPresent(uint32_t fb_va, uint32_t pitch)
              memset(dst, 0, (size_t)s_fb_width * 4);
          }
      }
@@ -19345,7 +19383,7 @@ index cee70c0..56889a1 100644
          memcpy(dst, s_present[s_present_idx],
                 (size_t)s_fb_width * s_fb_height * 4);
          copied = 1;
-@@ -241,76 +297,424 @@ void xbox_FramebufferWindowFrameStats(uint32_t draws)
+@@ -241,76 +300,423 @@ void xbox_FramebufferWindowFrameStats(uint32_t draws)
      InterlockedExchange(&s_frame_draws, (LONG)draws);
  }
  
@@ -19647,7 +19685,14 @@ index cee70c0..56889a1 100644
 +}
 +
 +static void crop_rect(int cw, int ch, int *x, int *y, int *w, int *h)
-+{
+ {
+-    static int full;
+-    static RECT saved;
+-    static LONG_PTR saved_style;
+-    if (!full) {
+-        MONITORINFO mi;
+-        mi.cbSize = sizeof mi;
+-        if (!GetMonitorInfoA(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mi))
 +    float cx = s_crop_x, cy = s_crop_y, cropw = s_crop_w, croph = s_crop_h, k, top, shown;
 +    if (cropw <= 0.0f || croph <= 0.0f || cw < 1 || ch < 1)
 +        return;
@@ -19687,7 +19732,6 @@ index cee70c0..56889a1 100644
 +static HANDLE        s_launcher_play;   /* set when Play is chosen */
 +static char          s_launcher_version[48];
 +static char          s_about_version[32];   /* the About list\'s Version row */
-+static int           s_about_open;          /* the menu shows the About list */
 +
 +/* One on/off setting of the title's own (xbox_LauncherSetOption), on the title
 + * card and in the in-game settings. */
@@ -19703,14 +19747,7 @@ index cee70c0..56889a1 100644
 + * was. Not exclusive fullscreen: Alt+Tab and a second monitor keep working,
 + * and a flip-model swapchain covering the monitor is just as fast. */
 +static void toggle_fullscreen(HWND h)
- {
--    static int full;
--    static RECT saved;
--    static LONG_PTR saved_style;
--    if (!full) {
--        MONITORINFO mi;
--        mi.cbSize = sizeof mi;
--        if (!GetMonitorInfoA(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mi))
++{
 +    static WINDOWPLACEMENT wp = { sizeof(WINDOWPLACEMENT) };
 +
 +    if (!s_is_fullscreen) {
@@ -19807,12 +19844,12 @@ index cee70c0..56889a1 100644
 +            if (!(l & (1 << 30)))
 +                InterlockedExchange(&s_want_fullscreen_toggle, 1);
 +            return 0;
-+        }
+         }
 +        if (w == VK_F12) {
 +            if (!(l & (1 << 30)))
 +                InterlockedExchange(&s_want_screenshot, 1);
 +            return 0;
-         }
++        }
 +        if ((s_ov_open || s_launcher) && m == WM_KEYDOWN) {
 +            /* The overlay (or the launcher) has the keyboard; arrows repeat. */
 +            InterlockedExchange(&s_ov_key, (LONG)w);
@@ -19822,7 +19859,7 @@ index cee70c0..56889a1 100644
          /* RECOMP_KEY_TRACE: each key as it arrives, edge-triggered.
           *
           * The obvious diagnostic -- sampling which keys are held, once a
-@@ -332,43 +736,23 @@ static LRESULT CALLBACK fb_wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
+@@ -332,43 +738,23 @@ static LRESULT CALLBACK fb_wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
      case WM_KEYUP:
      case WM_SYSKEYUP:
          xbox_InputKeySet((int)w, 0);
@@ -19877,7 +19914,7 @@ index cee70c0..56889a1 100644
      }
      return DefWindowProcA(h, m, w, l);
  }
-@@ -454,206 +838,2725 @@ int xbox_FramebufferDumpBmp(const char *path)
+@@ -454,206 +840,3186 @@ int xbox_FramebufferDumpBmp(const char *path)
      return 0;
  }
  
@@ -19909,6 +19946,11 @@ index cee70c0..56889a1 100644
 +static int s_gpu_pending = -1;
 +static int s_wide_pending = -1;
 +
++enum { PG_DISPLAY, PG_GRAPHICS, PG_CONTROLS, PG_SYSTEM, PG_ABOUT, PG_COUNT };
++static const char *const s_page_names[PG_COUNT] = {
++    "Display", "Graphics", "Controls", "System", "About"
++};
++
 +static struct {
 +    int       sel;               /* a row of ov_rows() */
 +    int       dirty;             /* the image needs drawing again */
@@ -19921,6 +19963,10 @@ index cee70c0..56889a1 100644
 +    int       nrects;
 +    RECT      hit[OV_MAX_ROWS];  /* each row as last drawn, for the mouse */
 +    int       nhit;
++    int       page;              /* the category shown (PG_) */
++    int       pad_prompts;       /* the prompts show the pad's buttons, not keys */
++    RECT      tab_hit[PG_COUNT]; /* each category as last drawn */
++    int       ntab_hit;
 +    char      status[160];
 +    DWORD     status_until;
 +    char      fps[32];
@@ -19937,6 +19983,13 @@ index cee70c0..56889a1 100644
 +}
 +
 +static void ov_status(const char *msg)
++{
++    snprintf(s_ov.status, sizeof s_ov.status, "%s", msg);
++    s_ov.status_until = GetTickCount() + 3000;
++    s_ov.dirty = 1;
++}
++
++static void ov_set_open(int on)
  {
 -    static LONG lw, lh;
 -    RECT c;
@@ -19944,13 +19997,6 @@ index cee70c0..56889a1 100644
 -    GetClientRect(hwnd, &c);
 -    cw = c.right - c.left; ch = c.bottom - c.top;
 -    if (cw <= 0 || ch <= 0)
-+    snprintf(s_ov.status, sizeof s_ov.status, "%s", msg);
-+    s_ov.status_until = GetTickCount() + 3000;
-+    s_ov.dirty = 1;
-+}
-+
-+static void ov_set_open(int on)
-+{
 +    if (s_launcher || on == (s_ov_open != 0))
          return;
 -    if (cw != lw || ch != lh) {
@@ -19959,7 +20005,6 @@ index cee70c0..56889a1 100644
 -    }
 -    if ((long long)cw * s_fb_height <= (long long)ch * s_fb_width) {
 -        w = cw; h = (LONG)((long long)cw * s_fb_height / s_fb_width);
-+    s_about_open = 0;
 +    InterlockedExchange(&s_ov_open, on);
 +    if (on) {
 +        xbox_InputKeysClear();
@@ -19996,60 +20041,16 @@ index cee70c0..56889a1 100644
 -static DWORD WINAPI fb_thread(LPVOID unused)
 +/* The rows the menu shows now, as OV_ items: the launcher's title card, its
 + * settings page, or the in-game overlay. */
-+static int ov_rows(int *rows)
++static int ov_rows_all(int *rows)
  {
 -    HWND hwnd;
 -    HDC hdc;
 -    BITMAPINFO bi;
 -    RECT r;
 -    int fb_pinned;
-+    int n = 0, i;
-+    if (s_launcher == LAUNCHER_CARD) {
-+        rows[n++] = OV_PLAY;
-+        if (s_title_opt.label)
-+            rows[n++] = OV_TITLE_OPT;
-+        rows[n++] = OV_SETTINGS;
-+        rows[n++] = OV_EXIT;
-+        return n;
-+    }
-+    if (s_about_open) {
-+        int c = fb_about_count();
-+        for (i = 0; i < c; i++)
-+            rows[n++] = OV_ABOUT0 + i;
-+        rows[n++] = OV_ABOUTBACK;
-+        return n;
-+    }
-+    for (i = OV_FULLSCREEN; i <= OV_VOLUME; i++)
-+        rows[n++] = i;
-+    if (xbox_PathHasIntroMovies())
-+        rows[n++] = OV_SKIPINTRO;
-+    if (s_launcher) {
-+        rows[n++] = OV_ABOUT;
-+        rows[n++] = OV_BACK;
-+        return n;
-+    }
-+    if (s_title_opt.label)
-+        rows[n++] = OV_TITLE_OPT;
-+    rows[n++] = OV_SCREENSHOT;
-+    rows[n++] = OV_SAVE;
-+    if (restart_pending())
-+        rows[n++] = OV_RESTART;
-+    rows[n++] = OV_ABOUT;
-+    rows[n++] = OV_EXIT;
-+    rows[n++] = OV_CLOSE;
-+    return n;
-+}
- 
+-
 -    (void)unused;
-+/* The item under the selection, keeping the selection on the list. */
-+static int ov_current(void)
-+{
-+    int rows[OV_MAX_ROWS], n = ov_rows(rows);
-+    if (s_ov.sel >= n) s_ov.sel = n - 1;
-+    if (s_ov.sel < 0) s_ov.sel = 0;
-+    return rows[s_ov.sel];
-+}
- 
+-
 -    {
 -        WNDCLASSA wc;
 -        memset(&wc, 0, sizeof(wc));
@@ -20058,23 +20059,14 @@ index cee70c0..56889a1 100644
 -        wc.hCursor       = LoadCursorA(NULL, IDC_ARROW);
 -        wc.lpszClassName = "XboxRecompFramebuffer";
 -        RegisterClassA(&wc);
-+static const char *filter_name(int f)
-+{
-+    return f == FILTER_NEAREST ? "nearest" : f == FILTER_BILINEAR ? "bilinear"
-+                                                                  : "sharp";
-+}
-+
-+static const char *scale_name(int s)
-+{
-+    return s == SCALE_INTEGER ? "integer" : s == SCALE_STRETCH ? "stretch"
-+                                                               : "fit";
-+}
-+
-+static void ov_item(int i, const char **label, char *value, size_t n)
-+{
-+    if (i >= OV_ABOUT0 && i <= OV_ABOUTLAST) {
-+        *label = fb_about_item(i - OV_ABOUT0, s_about_version, value, n);
-+        return;
++    int n = 0, i;
++    if (s_launcher == LAUNCHER_CARD) {
++        rows[n++] = OV_PLAY;
++        if (s_title_opt.label)
++            rows[n++] = OV_TITLE_OPT;
++        rows[n++] = OV_SETTINGS;
++        rows[n++] = OV_EXIT;
++        return n;
      }
 -    {
 -        /* RECOMP_WINDOW_SCALE (1-8, default 2, as in the SDL window): the
@@ -20102,92 +20094,56 @@ index cee70c0..56889a1 100644
 -                               work.top + ((work.bottom - work.top) - (r.bottom - r.top)) / 2,
 -                               r.right - r.left, r.bottom - r.top,
 -                               NULL, NULL, GetModuleHandleA(NULL), NULL);
-+    if (i == OV_ABOUT || i == OV_ABOUTBACK) {
-+        *label = i == OV_ABOUT ? "About and more ports" : "Back";
-+        value[0] = 0;
-+        return;
++    if (s_ov.page == PG_ABOUT) {
++        int c = fb_about_count();
++        for (i = 0; i < c; i++)
++            rows[n++] = OV_ABOUT0 + i;
++        return n;
      }
 -    if (!hwnd) {
 -        InterlockedExchange(&s_fb_running, 0);
 -        return 0;
-+    static const char *const labels[OV_ITEMS] = {
-+        "Fullscreen", "VSync", "Filter", "Scale", "Renderer", "Render resolution",
-+        "Widescreen (16:9)", "Anisotropic filtering", "Sharpening", "FXAA",
-+        "Frame generation", "FPS counter", "Rumble", "Stick dead zone", "Square stick", "PlayStation pads", "Master volume", "Skip intro movies", "Take screenshot",
-+        "Save settings", "Restart now to apply", "Exit to Windows", "Close",
-+        "Play", "Settings", "Back", NULL
-+    };
-+    if (s_gpu_pending < 0)
-+        s_gpu_pending = s_cfg.gpu;
-+    if (s_wide_pending < 0)
-+        s_wide_pending = s_cfg.widescreen;
-+    *label = i == OV_TITLE_OPT ? s_title_opt.label : labels[i];
-+    value[0] = 0;
-+    switch (i) {
-+    case OV_FULLSCREEN: snprintf(value, n, "%s", s_is_fullscreen ? "On" : "Off"); break;
-+    case OV_VSYNC:      snprintf(value, n, "%s", s_cfg.vsync ? "On" : "Off"); break;
-+    case OV_FILTER:     snprintf(value, n, "%s", s_cfg.filter == FILTER_SHARP ? "Sharp"
-+                                 : s_cfg.filter == FILTER_BILINEAR ? "Bilinear" : "Nearest"); break;
-+    case OV_SCALE:      snprintf(value, n, "%s", s_cfg.scale == SCALE_FIT ? "Fit (4:3)"
-+                                 : s_cfg.scale == SCALE_INTEGER ? "Integer" : "Stretch"); break;
-+    case OV_GPU:
-+        snprintf(value, n, "%s%s", s_gpu_pending ? "GPU" : "Software",
-+                 s_gpu_pending != s_cfg.gpu ? " (restart)" : "");
-+        break;
-+    case OV_RENDER:
-+        if (!s_cfg.gpu)
-+            snprintf(value, n, "%dx (GPU renderer only)", s_cfg.render_scale);
-+        else
-+            snprintf(value, n, "%dx (%ux%u)", s_cfg.render_scale,
-+                     s_fb_width * (uint32_t)s_cfg.render_scale,
-+                     s_fb_height * (uint32_t)s_cfg.render_scale);
-+        break;
-+    case OV_WIDE:
-+        snprintf(value, n, "%s%s", s_wide_pending ? "On" : "Off",
-+                 s_wide_pending != s_cfg.widescreen ? " (restart)" : "");
-+        break;
-+    case OV_ANISO:
-+        if (s_cfg.anisotropy)
-+            snprintf(value, n, "%dx%s", s_cfg.anisotropy, s_cfg.gpu ? "" : " (GPU renderer only)");
-+        else
-+            snprintf(value, n, "Off (game's own)");
-+        break;
-+    case OV_SHARPEN:
-+        if (s_cfg.sharpen) snprintf(value, n, "%d%%", s_cfg.sharpen);
-+        else               snprintf(value, n, "Off");
-+        break;
-+    case OV_FXAA:      snprintf(value, n, "%s", s_cfg.fxaa ? "On" : "Off"); break;
-+    case OV_FRAMEGEN:
-+        snprintf(value, n, "%s%s", s_cfg.frame_gen == FG_MOTION ? "Motion"
-+                 : s_cfg.frame_gen == FG_BLEND ? "Blend" : "Off",
-+                 s_cfg.frame_gen && !s_cfg.gpu ? " (GPU renderer only)" : "");
-+        break;
-+    case OV_FPS:      snprintf(value, n, "%s", s_cfg.fps_counter ? "On" : "Off"); break;
-+    case OV_RUMBLE:     snprintf(value, n, "%s", xbox_InputGetRumble() ? "On" : "Off"); break;
-+    case OV_SQUARE:     snprintf(value, n, "%s", xbox_InputGetSquareStick() ? "On" : "Off"); break;
-+    case OV_PSPADS: {
-+        int m = xbox_InputGetPlayStation();
-+        snprintf(value, n, "%s", m == XBOX_PS_ON ? "On" : m == XBOX_PS_OFF ? "Off" : "Auto");
-+        break;
++    for (i = OV_FULLSCREEN; i <= OV_VOLUME; i++)
++        rows[n++] = i;
++    if (xbox_PathHasIntroMovies())
++        rows[n++] = OV_SKIPINTRO;
++    if (s_launcher) {
++        rows[n++] = OV_BACK;
++        return n;
      }
 -    hdc = GetDC(hwnd);
 -    {
 -        const char *fs = getenv("RECOMP_FULLSCREEN");
 -        if (fs && *fs && *fs != '0')
 -            fb_toggle_fullscreen(hwnd);
-+    case OV_VOLUME:
-+        if (s_cfg.volume) snprintf(value, n, "%d%%", s_cfg.volume);
-+        else              snprintf(value, n, "Muted");
-+        break;
-+    case OV_SKIPINTRO:  snprintf(value, n, "%s", xbox_PathGetSkipIntros() ? "On" : "Off"); break;
-+    case OV_TITLE_OPT:  snprintf(value, n, "%s", s_title_opt.get() ? "On" : "Off"); break;
-+    case OV_DEADZONE: {
-+        int dz = xbox_InputGetDeadZone();
-+        if (dz) snprintf(value, n, "%d%%", (dz * 100 + 16383) / 32767);
-+        else    snprintf(value, n, "Off (game's own)");
-+        break;
++    if (s_title_opt.label)
++        rows[n++] = OV_TITLE_OPT;
++    rows[n++] = OV_SCREENSHOT;
++    rows[n++] = OV_SAVE;
++    if (restart_pending())
++        rows[n++] = OV_RESTART;
++    rows[n++] = OV_EXIT;
++    rows[n++] = OV_CLOSE;
++    return n;
++}
++
++/* The settings in categories, down the sidebar as the other ports have
++ * them: each row's category, and the rows of one. */
++static int ov_page_of(int i)
++{
++    switch (i) {
++    case OV_FULLSCREEN: case OV_VSYNC: case OV_SCALE: case OV_WIDE:
++    case OV_FRAMEGEN: case OV_FPS:
++        return PG_DISPLAY;
++    case OV_FILTER: case OV_GPU: case OV_RENDER: case OV_ANISO:
++    case OV_SHARPEN: case OV_FXAA:
++        return PG_GRAPHICS;
++    case OV_RUMBLE: case OV_DEADZONE: case OV_SQUARE: case OV_PSPADS:
++    case OV_TITLE_OPT:
++        return PG_CONTROLS;
++    default:
++        return PG_SYSTEM;
      }
-+    }
 +}
  
 -    memset(&bi, 0, sizeof(bi));
@@ -20197,22 +20153,53 @@ index cee70c0..56889a1 100644
 -    bi.bmiHeader.biPlanes      = 1;
 -    bi.bmiHeader.biBitCount    = 32;
 -    bi.bmiHeader.biCompression = BI_RGB;
--
++/* Where a row sits in its category, so each group's rows come together. */
++static int ov_rank(int i)
++{
++    static const int order[] = { OV_FULLSCREEN, OV_VSYNC, OV_SCALE, OV_WIDE, OV_FRAMEGEN, OV_FPS,
++                                 OV_GPU, OV_RENDER, OV_FILTER, OV_ANISO, OV_SHARPEN, OV_FXAA,
++                                 OV_RUMBLE, OV_DEADZONE, OV_SQUARE, OV_PSPADS, OV_TITLE_OPT,
++                                 OV_VOLUME, OV_SKIPINTRO };
++    int k;
++    for (k = 0; k < (int)(sizeof order / sizeof order[0]); k++)
++        if (order[k] == i)
++            return k;
++    return 100 + i;
++}
+ 
 -    s_rgb = (uint32_t *)calloc((size_t)s_fb_width * s_fb_height, 4);
 -    /* A window pinned to one address shows that memory and nothing else. */
 -    fb_pinned = getenv("RECOMP_FB_VA") != NULL;
--
++static int ov_page_rows(int page, int *rows)
++{
++    int all[OV_MAX_ROWS], n, i, m = 0, keep = s_ov.page;
++    s_ov.page = page;
++    n = ov_rows_all(all);
++    s_ov.page = keep;
++    if (s_launcher == LAUNCHER_CARD || page == PG_ABOUT) {
++        memcpy(rows, all, sizeof all[0] * n);
++        return n;
++    }
++    for (i = 0; i < n; i++) {
++        int j, r = all[i];
++        if (ov_page_of(r) != page)
++            continue;
++        for (j = m++; j > 0 && ov_rank(rows[j - 1]) > ov_rank(r); j--)
++            rows[j] = rows[j - 1];
++        rows[j] = r;
++    }
++    return m;
++}
+ 
 -    fprintf(stderr, "  [FBWIN] framebuffer window open (%ux%u)\n",
 -            s_fb_width, s_fb_height);
 -    if (gpu_present_enabled())
 -        gpu_present_init(hwnd, s_fb_width, s_fb_height);
-+/* Write the current settings to the ini: the one read at start, or a new
-+ * <app>.ini in the working directory. quiet: no status line (the launcher
-+ * saves on its own when you leave its settings). */
-+static void ov_save_to_ini(int quiet)
++/* The rows the menu shows now: the title card's, or the open category's. */
++static int ov_rows(int *rows)
 +{
-+    char v[16];
-+    int ok;
++    return ov_page_rows(s_ov.page, rows);
++}
  
 -    while (InterlockedCompareExchange(&s_fb_running, 1, 1)) {
 -        MSG msg;
@@ -20278,6 +20265,139 @@ index cee70c0..56889a1 100644
 -        }
 -        if (!paced)
 -            Sleep(16);                  /* D3D11's Present waited for vsync */
+-    }
++/* The item under the selection, keeping the selection on the list. */
++static int ov_current(void)
++{
++    int rows[OV_MAX_ROWS], n = ov_rows(rows);
++    if (s_ov.sel >= n) s_ov.sel = n - 1;
++    if (s_ov.sel < 0) s_ov.sel = 0;
++    return rows[s_ov.sel];
++}
+ 
+-    gpu_present_shutdown();
+-    ReleaseDC(hwnd, hdc);
+-    DestroyWindow(hwnd);
+-    free(s_rgb);
+-    s_rgb = NULL;
+-    free(s_pvideo_source);
+-    s_pvideo_source = NULL;
+-    return 0;
++static const char *filter_name(int f)
++{
++    return f == FILTER_NEAREST ? "nearest" : f == FILTER_BILINEAR ? "bilinear"
++                                                                  : "sharp";
+ }
+ 
+-void xbox_FramebufferWindowStart(void)
++static const char *scale_name(int s)
+ {
+-    HANDLE th;
++    return s == SCALE_INTEGER ? "integer" : s == SCALE_STRETCH ? "stretch"
++                                                               : "fit";
++}
+ 
+-    if (!getenv("RECOMP_FB_WINDOW"))
++static void ov_item(int i, const char **label, char *value, size_t n)
++{
++    if (i >= OV_ABOUT0 && i <= OV_ABOUTLAST) {
++        *label = fb_about_item(i - OV_ABOUT0, s_about_version, value, n);
+         return;
+-    if (InterlockedCompareExchange(&s_fb_running, 1, 0) != 0)
++    }
++    if (i == OV_ABOUT || i == OV_ABOUTBACK) {
++        *label = i == OV_ABOUT ? "About and more ports" : "Back";
++        value[0] = 0;
+         return;
+-    th = CreateThread(NULL, 0, fb_thread, NULL, 0, NULL);
+-    if (th)
+-        CloseHandle(th);
+-    else
+-        InterlockedExchange(&s_fb_running, 0);
++    }
++    static const char *const labels[OV_ITEMS] = {
++        "Fullscreen", "VSync", "Filter", "Scale", "Renderer", "Render resolution",
++        "Widescreen (16:9)", "Anisotropic filtering", "Sharpening", "FXAA",
++        "Frame generation", "FPS counter", "Rumble", "Stick dead zone", "Square stick", "PlayStation pads", "Master volume", "Skip intro movies", "Take screenshot",
++        "Save settings", "Restart now to apply", "Exit to Windows", "Close",
++        "Play", "Settings", "Back", NULL
++    };
++    if (s_gpu_pending < 0)
++        s_gpu_pending = s_cfg.gpu;
++    if (s_wide_pending < 0)
++        s_wide_pending = s_cfg.widescreen;
++    *label = i == OV_TITLE_OPT ? s_title_opt.label : labels[i];
++    value[0] = 0;
++    switch (i) {
++    case OV_FULLSCREEN: snprintf(value, n, "%s", s_is_fullscreen ? "On" : "Off"); break;
++    case OV_VSYNC:      snprintf(value, n, "%s", s_cfg.vsync ? "On" : "Off"); break;
++    case OV_FILTER:     snprintf(value, n, "%s", s_cfg.filter == FILTER_SHARP ? "Sharp"
++                                 : s_cfg.filter == FILTER_BILINEAR ? "Bilinear" : "Nearest"); break;
++    case OV_SCALE:      snprintf(value, n, "%s", s_cfg.scale == SCALE_FIT ? "Fit (4:3)"
++                                 : s_cfg.scale == SCALE_INTEGER ? "Integer" : "Stretch"); break;
++    case OV_GPU:
++        snprintf(value, n, "%s%s", s_gpu_pending ? "GPU" : "Software",
++                 s_gpu_pending != s_cfg.gpu ? " (restart)" : "");
++        break;
++    case OV_RENDER:
++        if (!s_cfg.gpu)
++            snprintf(value, n, "%dx (GPU renderer only)", s_cfg.render_scale);
++        else
++            snprintf(value, n, "%dx (%ux%u)", s_cfg.render_scale,
++                     s_fb_width * (uint32_t)s_cfg.render_scale,
++                     s_fb_height * (uint32_t)s_cfg.render_scale);
++        break;
++    case OV_WIDE:
++        snprintf(value, n, "%s%s", s_wide_pending ? "On" : "Off",
++                 s_wide_pending != s_cfg.widescreen ? " (restart)" : "");
++        break;
++    case OV_ANISO:
++        if (s_cfg.anisotropy)
++            snprintf(value, n, "%dx%s", s_cfg.anisotropy, s_cfg.gpu ? "" : " (GPU renderer only)");
++        else
++            snprintf(value, n, "Off (game's own)");
++        break;
++    case OV_SHARPEN:
++        if (s_cfg.sharpen) snprintf(value, n, "%d%%", s_cfg.sharpen);
++        else               snprintf(value, n, "Off");
++        break;
++    case OV_FXAA:      snprintf(value, n, "%s", s_cfg.fxaa ? "On" : "Off"); break;
++    case OV_FRAMEGEN:
++        snprintf(value, n, "%s%s", s_cfg.frame_gen == FG_MOTION ? "Motion"
++                 : s_cfg.frame_gen == FG_BLEND ? "Blend" : "Off",
++                 s_cfg.frame_gen && !s_cfg.gpu ? " (GPU renderer only)" : "");
++        break;
++    case OV_FPS:      snprintf(value, n, "%s", s_cfg.fps_counter ? "On" : "Off"); break;
++    case OV_RUMBLE:     snprintf(value, n, "%s", xbox_InputGetRumble() ? "On" : "Off"); break;
++    case OV_SQUARE:     snprintf(value, n, "%s", xbox_InputGetSquareStick() ? "On" : "Off"); break;
++    case OV_PSPADS: {
++        int m = xbox_InputGetPlayStation();
++        snprintf(value, n, "%s", m == XBOX_PS_ON ? "On" : m == XBOX_PS_OFF ? "Off" : "Auto");
++        break;
++    }
++    case OV_VOLUME:
++        if (s_cfg.volume) snprintf(value, n, "%d%%", s_cfg.volume);
++        else              snprintf(value, n, "Muted");
++        break;
++    case OV_SKIPINTRO:  snprintf(value, n, "%s", xbox_PathGetSkipIntros() ? "On" : "Off"); break;
++    case OV_TITLE_OPT:  snprintf(value, n, "%s", s_title_opt.get() ? "On" : "Off"); break;
++    case OV_DEADZONE: {
++        int dz = xbox_InputGetDeadZone();
++        if (dz) snprintf(value, n, "%d%%", (dz * 100 + 16383) / 32767);
++        else    snprintf(value, n, "Off (game's own)");
++        break;
++    }
++    }
++}
++
++/* Write the current settings to the ini: the one read at start, or a new
++ * <app>.ini in the working directory. quiet: no status line (the launcher
++ * saves on its own when you leave its settings). */
++static void ov_save_to_ini(int quiet)
++{
++    char v[16];
++    int ok;
++
 +    if (!s_ini[0]) {
 +        char cwd[MAX_PATH];
 +        if (!GetCurrentDirectoryA(sizeof cwd, cwd))
@@ -20326,34 +20446,23 @@ index cee70c0..56889a1 100644
 +    } else {
 +        ov_status("Could not save settings");
 +        fprintf(stderr, "  [FBWIN] could not write %s\n", s_ini);
-     }
++    }
 +}
- 
--    gpu_present_shutdown();
--    ReleaseDC(hwnd, hdc);
--    DestroyWindow(hwnd);
--    free(s_rgb);
--    s_rgb = NULL;
--    free(s_pvideo_source);
--    s_pvideo_source = NULL;
--    return 0;
++
 +static void ov_save(void)
 +{
 +    ov_save_to_ini(0);
- }
- 
--void xbox_FramebufferWindowStart(void)
++}
++
 +/* Leave: the window thread tears down and ends the process, as when the
 + * window is closed. */
 +static void request_exit(void)
- {
--    HANDLE th;
++{
 +    fprintf(stderr, "  [FBWIN] exit to Windows\n");
 +    InterlockedExchange(&s_fb_closed, 1);
 +    InterlockedExchange(&s_fb_running, 0);
 +}
- 
--    if (!getenv("RECOMP_FB_WINDOW"))
++
 +/* "Restart now": save, start this program again (it opens on the launcher,
 + * where there is one), and leave. The new copy writes to the same log. */
 +static void restart_program(void)
@@ -20365,8 +20474,7 @@ index cee70c0..56889a1 100644
 +    ov_save_to_ini(1);
 +    if (!GetModuleFileNameA(NULL, exe, sizeof exe)) {
 +        ov_status("Could not restart");
-         return;
--    if (InterlockedCompareExchange(&s_fb_running, 1, 0) != 0)
++        return;
 +    }
 +    snprintf(cmd, sizeof cmd, "\"%s\"", exe);
 +    memset(&si, 0, sizeof si);
@@ -20379,12 +20487,7 @@ index cee70c0..56889a1 100644
 +    if (!CreateProcessA(exe, cmd, NULL, NULL, TRUE, 0, NULL, NULL, &si, &pi)) {
 +        fprintf(stderr, "  [FBWIN] restart failed (error %lu)\n", GetLastError());
 +        ov_status("Could not restart");
-         return;
--    th = CreateThread(NULL, 0, fb_thread, NULL, 0, NULL);
--    if (th)
--        CloseHandle(th);
--    else
--        InterlockedExchange(&s_fb_running, 0);
++        return;
 +    }
 +    CloseHandle(pi.hThread);
 +    CloseHandle(pi.hProcess);
@@ -20419,9 +20522,15 @@ index cee70c0..56889a1 100644
 +    xa2_set_gain(v * v);
 +}
 +
++static void ov_move(int dir);
++
 +static void ov_change(HWND hwnd, int dir)
 +{
 +    int i;
++    if (s_launcher == LAUNCHER_CARD) {  /* the title card's buttons are a row; Enter changes one */
++        ov_move(dir);
++        return;
++    }
 +    switch (ov_current()) {
 +    case OV_FULLSCREEN: toggle_fullscreen(hwnd); break;
 +    case OV_VSYNC:      s_cfg.vsync = !s_cfg.vsync; break;
@@ -20499,7 +20608,7 @@ index cee70c0..56889a1 100644
 + * steps down to the taskbar first, since a browser can\'t show over it. */
 +static void about_show(int on)
 +{
-+    s_about_open = on;
++    s_ov.page = on ? PG_ABOUT : PG_DISPLAY;
 +    s_ov.sel = 0;
 +    s_ov.dirty = 1;
 +}
@@ -20514,10 +20623,6 @@ index cee70c0..56889a1 100644
 +
 +static void ov_back(void)
 +{
-+    if (s_about_open) {
-+        about_show(0);
-+        return;
-+    }
 +    if (s_launcher == LAUNCHER_SETTINGS) {
 +        ov_save_to_ini(1);
 +        launcher_page(LAUNCHER_CARD, s_title_opt.label ? 2 : 1);
@@ -20556,16 +20661,43 @@ index cee70c0..56889a1 100644
 +    s_ov.dirty = 1;
 +}
 +
++/* The next or previous category, around; the title card has none. */
++static void ov_tab(int dir)
++{
++    if (s_launcher == LAUNCHER_CARD)
++        return;
++    s_ov.page = (s_ov.page + PG_COUNT + dir) % PG_COUNT;
++    s_ov.sel = 0;
++    s_ov.dirty = 1;
++}
++
++/* Which prompts show: the pad's buttons once the pad moves the menu, the
++ * keys once the keyboard or mouse does. */
++static void ov_prompts(int pad)
++{
++    if (s_ov.pad_prompts != pad) {
++        s_ov.pad_prompts = pad;
++        s_ov.dirty = 1;
++    }
++}
++
 +/* A key the window passed on (fb_wndproc). */
 +static void ov_key(HWND hwnd, int vk)
 +{
 +    if (vk == VK_F10) {
++        ov_prompts(0);
 +        ov_set_open(!s_ov_open);
 +        return;
 +    }
 +    if (!s_ov_open && !s_launcher)
 +        return;
++    ov_prompts(0);
 +    switch (vk) {
++    case 'Q':
++    case VK_PRIOR:  ov_tab(-1); break;
++    case 'E':
++    case VK_NEXT:   ov_tab(+1); break;
++    case VK_TAB:    ov_tab(GetKeyState(VK_SHIFT) < 0 ? -1 : +1); break;
 +    case VK_UP:     ov_move(-1); break;
 +    case VK_DOWN:   ov_move(+1); break;
 +    case VK_LEFT:   ov_change(hwnd, -1); break;
@@ -20585,6 +20717,14 @@ index cee70c0..56889a1 100644
 +    int i;
 +    pt.x = x;
 +    pt.y = y;
++    if (button)
++        ov_prompts(0);
++    for (i = 0; i < s_ov.ntab_hit; i++) {
++        if (button > 0 && PtInRect(&s_ov.tab_hit[i], pt) && i != s_ov.page) {
++            ov_tab(i - s_ov.page);
++            return;
++        }
++    }
 +    for (i = 0; i < s_ov.nhit; i++) {
 +        if (!PtInRect(&s_ov.hit[i], pt))
 +            continue;
@@ -20606,7 +20746,7 @@ index cee70c0..56889a1 100644
 +static void ov_poll_pad(HWND hwnd)
 +{
 +    enum { UP = 1, DOWN = 2, LEFT = 4, RIGHT = 8, START = 0x10, BACK = 0x20,
-+           A = 0x100, B = 0x200 };
++           A = 0x100, B = 0x200, LB = 0x400, RB = 0x800 };
 +    static DWORD last_poll, held_since, last_repeat;
 +    static unsigned prev;
 +    XBOX_INPUT_STATE st;
@@ -20623,6 +20763,8 @@ index cee70c0..56889a1 100644
 +        b = g->wButtons & 0x3F;
 +        if (g->bAnalogButtons[XBOX_BUTTON_A] > 30) b |= A;
 +        if (g->bAnalogButtons[XBOX_BUTTON_B] > 30) b |= B;
++        if (g->bAnalogButtons[XBOX_BUTTON_WHITE] > 30) b |= LB;
++        if (g->bAnalogButtons[XBOX_BUTTON_BLACK] > 30) b |= RB;
 +        if (g->sThumbLY >  16000) b |= UP;
 +        if (g->sThumbLY < -16000) b |= DOWN;
 +        if (g->sThumbLX < -16000) b |= LEFT;
@@ -20656,6 +20798,9 @@ index cee70c0..56889a1 100644
 +        if (pressed & DOWN)  ov_move(+1);
 +        if (pressed & LEFT)  ov_change(hwnd, -1);
 +        if (pressed & RIGHT) ov_change(hwnd, +1);
++        if (pressed & LB)    ov_tab(-1);
++        if (pressed & RB)    ov_tab(+1);
++        if (pressed)         ov_prompts(1);
 +        if (s_launcher) {
 +            if (pressed & (A | START)) {
 +                /* Play: the title must not read this press as its own. */
@@ -20848,74 +20993,336 @@ index cee70c0..56889a1 100644
 +               art->dc, 0, 0, art->w, art->h, SRCCOPY);
 +}
 +
-+static HFONT ui_font(int px, int weight)
++/* The menus' look, so each game's settings wear its own colours instead of
++ * one toolkit-wide style. The project gives an RCDATA resource RECOMP_THEME,
++ * text lines of "key = value" (';' starts a comment, and so does '#' at the
++ * start of a line):
++ *
++ *   accent  = #DC2828     bars, the selected tab's underline, the title text
++ *   panel   = #10121A     the panel's ground
++ *   side    = #000000     the logo column's ground
++ *   select  = #461E22     the selected row
++ *   text    = #BEC2CD     labels
++ *   dim     = #82869A     descriptions, prompts, tabs not selected
++ *   value   = #96C8FF     values
++ *   hot     = #FFD278     the selected row's value
++ *   font    = Segoe UI    labels and values
++ *   heading = Bahnschrift the title, tabs and the title card's menu
++ *   caps    = 1           the title and tabs in capitals
++ *
++ * Anything left out keeps the default. A project without the resource gets
++ * the defaults, which are the toolkit's look before themes. */
++static struct {
++    int      loaded;
++    COLORREF accent, panel, side, select, text, dim, value, hot;
++    char     font[LF_FACESIZE], heading[LF_FACESIZE];
++    int      caps;
++} s_th;
++
++static void theme_set(const char *key, const char *val)
++{
++    COLORREF *c = !strcmp(key, "accent") ? &s_th.accent : !strcmp(key, "panel") ? &s_th.panel
++                : !strcmp(key, "side") ? &s_th.side : !strcmp(key, "select") ? &s_th.select
++                : !strcmp(key, "text") ? &s_th.text : !strcmp(key, "dim") ? &s_th.dim
++                : !strcmp(key, "value") ? &s_th.value : !strcmp(key, "hot") ? &s_th.hot : NULL;
++    if (c) {
++        unsigned v;
++        if (val[0] == '#' && strlen(val) == 7 && sscanf(val + 1, "%6x", &v) == 1)
++            *c = RGB((v >> 16) & 0xFF, (v >> 8) & 0xFF, v & 0xFF);
++    } else if (!strcmp(key, "font")) {
++        snprintf(s_th.font, sizeof s_th.font, "%s", val);
++    } else if (!strcmp(key, "heading")) {
++        snprintf(s_th.heading, sizeof s_th.heading, "%s", val);
++    } else if (!strcmp(key, "caps")) {
++        s_th.caps = atoi(val) != 0;
++    }
++}
++
++static void theme_load(void)
++{
++    HRSRC res;
++    HGLOBAL mem;
++    const char *src;
++    char buf[2048], *line, *next;
++    DWORD size;
++
++    if (s_th.loaded)
++        return;
++    s_th.loaded = 1;
++    s_th.accent = RGB(220, 40, 40);
++    s_th.panel = RGB(16, 18, 26);
++    s_th.side = RGB(0, 0, 0);
++    s_th.select = RGB(70, 30, 34);
++    s_th.text = RGB(190, 194, 205);
++    s_th.dim = RGB(130, 134, 145);
++    s_th.value = RGB(150, 200, 255);
++    s_th.hot = RGB(255, 210, 120);
++    snprintf(s_th.font, sizeof s_th.font, "Segoe UI");
++    snprintf(s_th.heading, sizeof s_th.heading, "Segoe UI");
++
++    res = FindResourceA(NULL, "RECOMP_THEME", (LPCSTR)RT_RCDATA);
++    mem = res ? LoadResource(NULL, res) : NULL;
++    src = mem ? (const char *)LockResource(mem) : NULL;
++    size = res ? SizeofResource(NULL, res) : 0;
++    if (!src || !size)
++        return;
++    if (size >= sizeof buf)
++        size = sizeof buf - 1;
++    memcpy(buf, src, size);
++    buf[size] = 0;
++    for (line = buf; line; line = next) {
++        char *eq, *k, *v, *end;
++        next = strpbrk(line, "\r\n");
++        if (next)
++            *next++ = 0;
++        if ((end = strchr(line, ';')) != NULL)
++            *end = 0;
++        if (line[0] == '#' || !(eq = strchr(line, '=')))
++            continue;
++        *eq = 0;
++        for (k = line; *k == ' ' || *k == '\t'; k++)
++            ;
++        for (end = eq; end > k && (end[-1] == ' ' || end[-1] == '\t'); )
++            *--end = 0;
++        for (v = eq + 1; *v == ' ' || *v == '\t'; v++)
++            ;
++        for (end = v + strlen(v); end > v && (end[-1] == ' ' || end[-1] == '\t'); )
++            *--end = 0;
++        theme_set(k, v);
++    }
++    fprintf(stderr, "  [FBWIN] theme: font %s, heading %s\n", s_th.font, s_th.heading);
++}
++
++/* A heading as the theme writes it: in capitals when it asks for them. */
++static const char *th_heading(const char *s, char *buf, size_t n)
++{
++    size_t i;
++    if (!s_th.caps)
++        return s;
++    for (i = 0; s[i] && i + 1 < n; i++)
++        buf[i] = (char)toupper((unsigned char)s[i]);
++    buf[i] = 0;
++    return buf;
++}
++
++static void ov_line(int x0, int x1, int y, int thick, COLORREF c)
++{
++    RECT r;
++    SetRect(&r, x0, y, x1, y + (thick < 1 ? 1 : thick));
++    ov_fill(&r, c);
++}
++
++static HFONT ui_font_face(const char *face, int px, int weight)
 +{
 +    return CreateFontA(-px, 0, 0, 0, weight, 0, 0, 0, DEFAULT_CHARSET,
 +                       OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-+                       ANTIALIASED_QUALITY, DEFAULT_PITCH | FF_SWISS, "Segoe UI");
++                       CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, face);
 +}
 +
-+/* The launcher's title card: the wordmark, the menu under it, the version
-+ * at the bottom left and the author's mark at the bottom right. */
++static HFONT ui_font(int px, int weight)
++{
++    return ui_font_face(s_th.font, px, weight);
++}
++
++/* The prompts' style: the keyboard's keys until a pad moves the menu, then
++ * that pad's buttons (Xbox or PlayStation), switching back on a key. */
++static int ov_mode(void)
++{
++    const char *force = getenv("RECOMP_UI_PROMPTS");   /* keys, xbox or ps: for screenshots */
++    if (force && *force)
++        return !_stricmp(force, "xbox") ? UI_XBOX : !_stricmp(force, "ps") ? UI_PS : UI_KEYS;
++    if (!s_ov.pad_prompts)
++        return UI_KEYS;
++    return xbox_InputPortIsPlayStation(0) ? UI_PS : UI_XBOX;
++}
++
++/* The small heading a row sits under in its category. */
++static const char *ov_group(int i)
++{
++    if (i >= OV_ABOUT0 && i <= OV_ABOUTLAST)
++        return fb_about_group(i - OV_ABOUT0);
++    switch (i) {
++    case OV_FULLSCREEN: case OV_VSYNC:                  return "Screen";
++    case OV_SCALE: case OV_WIDE:                        return "Picture";
++    case OV_FRAMEGEN: case OV_FPS:                      return "Frame rate";
++    case OV_GPU: case OV_RENDER:                        return "Renderer";
++    case OV_FILTER: case OV_ANISO: case OV_SHARPEN: case OV_FXAA:
++                                                        return "Image quality";
++    case OV_RUMBLE: case OV_DEADZONE: case OV_SQUARE: case OV_PSPADS:
++                                                        return "Controller";
++    case OV_TITLE_OPT:                                  return "Game";
++    case OV_VOLUME:                                     return "Sound";
++    case OV_SKIPINTRO:                                  return "Behaviour";
++    default:                                            return "Session";
++    }
++}
++
++/* What the selected row does, beside the list. */
++static const char *ov_help(int i)
++{
++    if (i >= OV_ABOUT0 && i <= OV_ABOUTLAST)
++        return fb_about_help(i - OV_ABOUT0);
++    switch (i) {
++    case OV_FULLSCREEN: return "Fills the screen at the desktop's resolution. Alt+Enter or F11 also switch.";
++    case OV_VSYNC:      return "Wait for the display between frames: no tearing, slightly more input lag.";
++    case OV_FILTER:     return "How the picture is scaled to the window. Sharp keeps pixels crisp without shimmer.";
++    case OV_SCALE:      return "Stretch fills the window, Fit keeps the console's 4:3 shape, Integer scales in whole steps.";
++    case OV_GPU:        return "GPU draws with Direct3D 11 at higher resolutions; Software draws as the console did.";
++    case OV_RENDER:     return "Draws the game at a multiple of the Xbox's resolution. Higher is sharper and slower.";
++    case OV_WIDE:       return "Widens the picture to the window's shape, using the game's own widescreen mode.";
++    case OV_ANISO:      return "Keeps textures sharp at glancing angles, such as roads in the distance.";
++    case OV_SHARPEN:    return "Contrast-adaptive sharpening over the finished picture.";
++    case OV_FXAA:       return "Smooths jagged edges across the whole picture, menus included.";
++    case OV_FRAMEGEN:   return "Makes frames between the game's own for high refresh displays. Motion follows movement.";
++    case OV_FPS:        return "Shows the frame rate in the top left corner.";
++    case OV_RUMBLE:     return "Controller vibration.";
++    case OV_DEADZONE:   return "Ignores small stick movements, for worn sticks that drift. Off leaves it to the game.";
++    case OV_SQUARE:     return "Stretches the stick's diagonals to the corners, as on the original Xbox pad.";
++    case OV_PSPADS:     return "DualShock 4 and DualSense, by USB or Bluetooth. Auto ignores them while an Xbox pad (or Steam Input, DS4Windows) is connected.";
++    case OV_VOLUME:     return "The volume of everything the game plays: music, effects and movies.";
++    case OV_SKIPINTRO:  return "Starts at the title screen, without the logo and intro movies. Takes effect the next time they would play.";
++    case OV_SCREENSHOT: return "Saves the picture on screen beside the game. F12 also takes one.";
++    case OV_SAVE:       return "Keeps these settings for next time.";
++    case OV_RESTART:    return "Some changes take effect when the game starts. Saves your settings and restarts it.";
++    case OV_EXIT:       return "Closes the game. Progress since your last save is lost.";
++    case OV_CLOSE:      return "Back to the game.";
++    case OV_BACK:       return "Back to the title. Your settings are saved.";
++    case OV_TITLE_OPT:  return "The game's own option, the same as on the title screen.";
++    default:            return NULL;
++    }
++}
++
++/* A row drawn as a slider: its value as a fraction of the bar. */
++static int ov_slider(int i, const char *value, float *frac)
++{
++    if (i == OV_VOLUME || i == OV_SHARPEN) {
++        *frac = (float)atoi(value) / 100.0f;
++        return 1;
++    }
++    return 0;
++}
++
++/* A row drawn as an on/off switch: an On/Off value on a row that only
++ * turns something on or off (not a choice that happens to be Off). */
++static int ov_toggle(int i, const char *value)
++{
++    if (strcmp(value, "On") && strcmp(value, "Off"))
++        return 0;
++    return i != OV_FRAMEGEN && i != OV_PSPADS && i != OV_SHARPEN && i != OV_VOLUME;
++}
++
++/* A category's list height: its rows and the group headings between them. */
++static int ov_list_h(int page, int row, int hrow)
++{
++    int rows[OV_MAX_ROWS], n = ov_page_rows(page, rows), i, h = 0;
++    const char *last = NULL, *g;
++    for (i = 0; i < n; i++) {
++        g = ov_group(rows[i]);
++        if (g && (!last || strcmp(g, last))) {
++            h += hrow;
++            last = g;
++        }
++        h += row;
++    }
++    return h;
++}
++
++/* The tallest category's list, plus room for a Restart row to come, so the
++ * panel keeps its size between categories. */
++static int ov_list_max_h(int row, int hrow)
++{
++    int p, h, most = 0;
++    for (p = 0; p < PG_COUNT; p++)
++        if ((h = ov_list_h(p, row, hrow)) > most)
++            most = h;
++    return most + row;
++}
++
++static COLORREF ov_mix(COLORREF a, COLORREF b, int pct)
++{
++    return RGB((GetRValue(a) * pct + GetRValue(b) * (100 - pct)) / 100,
++               (GetGValue(a) * pct + GetGValue(b) * (100 - pct)) / 100,
++               (GetBValue(a) * pct + GetBValue(b) * (100 - pct)) / 100);
++}
++
++/* The launcher's title card: the wordmark in the middle, the menu as a row
++ * of pill buttons under it, and a footer with the game's name and version
++ * on the left, the prompts in the middle and the author's mark on the
++ * right. The same in every port; only the art and accent change. Left and
++ * right move along the row as well as up and down. */
 +static void launcher_card(int cw, int ch)
 +{
-+    int rows[OV_MAX_ROWS], n = ov_rows(rows), i, fh, row, menu_w, top;
++    int rows[OV_MAX_ROWS], n = ov_rows(rows), i, fh, ph, gap, total, x, y, mode = ov_mode();
++    int widths[OV_MAX_ROWS];
++    char labels[OV_MAX_ROWS][64];
 +    HFONT big, fine, oldf;
 +    RECT r;
 +
 +    art_load(&s_card, "RECOMP_TITLE_CARD");
 +    art_load(&s_mark, "RECOMP_TITLE_MARK");
-+    fh = ch / 20;
-+    if (fh > 44) fh = 44;
-+    if (fh < 14) fh = 14;
-+    row = fh * 2;
-+    big = ui_font(fh, FW_SEMIBOLD);
-+    fine = ui_font(fh * 3 / 5 < 11 ? 11 : fh * 3 / 5, FW_NORMAL);
++    fh = ch / 24;
++    if (fh > 36) fh = 36;
++    if (fh < 12) fh = 12;
++    ph = fh * 2;
++    gap = fh * 3 / 4;
++    big = ui_font_face(s_th.heading, fh, FW_SEMIBOLD);
++    fine = ui_font(fh * 2 / 3 < 11 ? 11 : fh * 2 / 3, FW_NORMAL);
 +    oldf = (HFONT)SelectObject(s_ov.dc, big);
 +
-+    /* The wordmark, across the upper half; the game's name in text when the
-+     * exe carries no art. */
-+    SetRect(&r, cw / 10, ch / 10, cw - cw / 10, ch * 44 / 100);
++    SetRect(&r, cw / 8, ch * 12 / 100, cw - cw / 8, ch * 50 / 100);
 +    if (s_card.dc)
 +        art_draw(&s_card, &r);
 +    else
-+        ov_text(s_cfg.title, r, DT_CENTER, RGB(220, 40, 40));
++        ov_text(s_cfg.title, r, DT_CENTER, s_th.accent);
 +
-+    menu_w = fh * 12;
-+    top = ch * 52 / 100;
-+    s_ov.nhit = 0;
-+    for (i = 0; i < n; i++) {
++    /* The pills: each as wide as its label, the row centred. */
++    for (i = 0, total = 0; i < n; i++) {
 +        const char *label;
-+        char value[48], shown[96];
-+        int sel = i == s_ov.sel;
-+        SetRect(&r, (cw - menu_w) / 2, top + row * i, (cw + menu_w) / 2, top + row * i + row * 4 / 5);
-+        if (sel) {
-+            RECT bar;
-+            ov_fill(&r, RGB(70, 30, 34));
-+            SetRect(&bar, r.left, r.top, r.left + fh / 6, r.bottom);
-+            ov_fill(&bar, RGB(220, 40, 40));
-+        }
++        char value[48], caps[64], both[64];
++        SIZE sz;
 +        ov_item(rows[i], &label, value, sizeof value);
 +        if (value[0])
-+            snprintf(shown, sizeof shown, sel ? "<  %s: %s  >" : "%s: %s", label, value);
++            snprintf(both, sizeof both, "%s: %s", label, value);
 +        else
-+            snprintf(shown, sizeof shown, "%s", label);
-+        ov_text(shown, r, DT_CENTER, sel ? RGB(255, 255, 255) : RGB(150, 154, 165));
++            snprintf(both, sizeof both, "%s", label);
++        snprintf(labels[i], sizeof labels[i], "%s", th_heading(both, caps, sizeof caps));
++        GetTextExtentPoint32A(s_ov.dc, labels[i], (int)strlen(labels[i]), &sz);
++        widths[i] = sz.cx + fh * 2;
++        total += widths[i] + (i ? gap : 0);
++    }
++    x = (cw - total) / 2;
++    y = ch * 60 / 100;
++    s_ov.nhit = 0;
++    s_ov.ntab_hit = 0;
++    for (i = 0; i < n; i++) {
++        int sel = i == s_ov.sel;
++        SetRect(&r, x, y, x + widths[i], y + ph);
++        ui_pill(s_ov.dc, &r, sel ? s_th.accent : s_th.side,
++                sel ? s_th.accent : ov_mix(s_th.dim, s_th.side, 45));
++        ov_text(labels[i], r, DT_CENTER, sel ? RGB(255, 255, 255) : s_th.dim);
 +        s_ov.hit[s_ov.nhit++] = r;
++        x += widths[i] + gap;
 +    }
 +
 +    SelectObject(s_ov.dc, fine);
 +    /* Where the other ports and the support link are: one quiet line
 +     * under the menu, on this screen only. */
-+    SetRect(&r, (cw - menu_w * 2) / 2, top + row * n, (cw + menu_w * 2) / 2, top + row * n + fh);
-+    ov_text("More ports and support: Settings > About", r, DT_CENTER, RGB(110, 114, 125));
-+    SetRect(&r, fh, ch - fh * 2, cw / 2, ch - fh / 2);
-+    ov_text(s_launcher_version, r, DT_LEFT, RGB(110, 114, 125));
-+    SetRect(&r, cw / 4, ch - fh * 2, cw - cw / 4, ch - fh / 2);
-+    ov_text("Enter / A: select     Arrows / D-pad: move",
-+            r, DT_CENTER | DT_END_ELLIPSIS, RGB(110, 114, 125));
++    SetRect(&r, 0, y + ph + fh, cw, y + ph + fh * 2);
++    ov_text("More ports and support: Settings > About", r, DT_CENTER, s_th.dim);
++
++    SetRect(&r, fh, ch - fh * 5 / 2, cw / 3, ch - fh);
++    ov_text(s_launcher_version, r, DT_LEFT, s_th.dim);
++    {
++        int gh = fh * 4 / 5, w;
++        w = ui_prompt_width(s_ov.dc, gh, mode, UI_BTN_OK, "Select")
++          + ui_prompt_width(s_ov.dc, gh, mode, UI_BTN_CHANGE, "Move") - gh;
++        x = (cw - w) / 2;
++        y = ch - fh * 5 / 2 + (fh * 3 / 2 - gh) / 2;
++        x = ui_prompt(s_ov.dc, x, y, gh, mode, UI_BTN_OK, "Select", s_th.text, s_th.dim);
++        ui_prompt(s_ov.dc, x, y, gh, mode, UI_BTN_CHANGE, "Move", s_th.text, s_th.dim);
++    }
 +    if (s_mark.dc) {
-+        int mh = ch / 9;
++        int mh = ch / 12;
 +        SetRect(&r, cw - fh - mh * 3, ch - fh / 2 - mh, cw - fh, ch - fh / 2);
 +        art_draw(&s_mark, &r);
 +    }
@@ -20966,16 +21373,18 @@ index cee70c0..56889a1 100644
 +    if (s_ov.sel >= n)
 +        s_ov.sel = n - 1;
 +
-+    /* Text size: whatever lets the whole panel fit -- 1.5 text heights a
-+     * row, three rows of title and footer, and a margin; 26 wide for the
-+     * menu plus 17 for the logo column -- capped at 22 px, which reads well
-+     * at 1280x960 and above. */
++    /* Text size: whatever fits the tallest category's list (in tenths of a
++     * text height, with the title, footer and margins) and the sidebar,
++     * and no more than a 36th of the window's height. */
++    theme_load();
 +    logo_load();
 +    {
-+        int across = 26 + (s_logo.dc ? 17 : 0) + 2;
-+        int by_h = ch * 2 / (3 * (n + 3) + 4), by_w = cw / across;
++        int need = ov_list_max_h(15, 12) + 70, side = 69 + 17 * PG_COUNT + 30;
++        int by_h, by_w = cw / (48 + 2);
++        if (need < side) need = side;
++        by_h = ch * 10 / (need + 10);
 +        fh = by_h < by_w ? by_h : by_w;
-+        if (fh > 22) fh = 22;
++        if (fh > ch / 36) fh = ch / 36;
 +        if (fh < 10) fh = 10;
 +    }
 +    font = ui_font(fh, FW_NORMAL);
@@ -20999,75 +21408,160 @@ index cee70c0..56889a1 100644
 +    }
 +
 +    if (s_ov_open || s_launcher == LAUNCHER_SETTINGS) {
-+        int row = fh * 3 / 2, pad = fh, lw = s_logo.dc ? fh * 17 : 0;
-+        int pw = fh * 26 + lw, ph, i, ml;
-+        RECT p, r;
-+        if (pw > cw - fh) pw = cw - fh;
-+        ph = row * (n + 3) + pad;
++        /* The settings: the categories down the left under the logo, the
++         * category's options in the middle under small group headings, and
++         * the selected option's description on the right. */
++        int row = fh * 3 / 2, hrow = fh * 7 / 4, pad = fh, bar = fh / 5 < 2 ? 2 : fh / 5;
++        int sw = fh * 11, lwid = fh * 24, dw = fh * 13, pw, ph, i, y, foot_h = fh * 2;
++        int listh = ov_list_max_h(row, hrow), mode = ov_mode(), cur = n ? rows[s_ov.sel] : -1;
++        const char *last = NULL;
++        char caps[96];
++        HFONT tabf = ui_font_face(s_th.heading, fh * 21 / 20, FW_SEMIBOLD);
++        HFONT headf = ui_font_face(s_th.heading, fh * 3 / 2, FW_SEMIBOLD);
++        HFONT grpf = ui_font_face(s_th.heading, fh * 3 / 4, FW_SEMIBOLD);
++        HFONT finef = ui_font(fh * 7 / 8, FW_NORMAL);
++        RECT p, side, desc, r;
++
++        pw = sw + lwid + dw;
++        if (pw > cw - fh) {
++            dw -= pw - (cw - fh);
++            if (dw < fh * 8)
++                dw = fh * 8;
++            pw = sw + lwid + dw;
++        }
++        ph = bar + pad + row * 2 + listh + foot_h + pad / 2;
++        if (ph < bar + pad + sw * 5 / 8 + row * 11 / 10 * PG_COUNT + row * 2)
++            ph = bar + pad + sw * 5 / 8 + row * 11 / 10 * PG_COUNT + row * 2;
 +        SetRect(&p, (cw - pw) / 2, (ch - ph) / 2, (cw + pw) / 2, (ch - ph) / 2 + ph);
-+        ov_fill(&p, RGB(16, 18, 26));
++        ov_fill(&p, s_th.panel);
++        SetRect(&r, p.left, p.top, p.right, p.top + bar);
++        ov_fill(&r, s_th.accent);
 +
-+        /* The logo, on black like the art itself, scaled to its column. */
-+        if (lw) {
-+            RECT box;
-+            SetRect(&r, p.left, p.top, p.left + lw, p.bottom);
-+            ov_fill(&r, RGB(0, 0, 0));
-+            SetRect(&box, r.left + pad, r.top + pad, r.right - pad, r.bottom - pad);
-+            art_draw(&s_logo, &box);
++        /* The sidebar: the logo, then the categories. */
++        SetRect(&side, p.left, p.top + bar, p.left + sw, p.bottom);
++        ov_fill(&side, s_th.side);
++        SetRect(&r, side.left + pad, side.top + pad, side.right - pad, side.top + pad + sw * 5 / 8 - pad);
++        if (s_logo.dc) {
++            art_draw(&s_logo, &r);
++        } else {
++            SelectObject(s_ov.dc, headf);
++            ov_text(th_heading(s_cfg.title, caps, sizeof caps), r, DT_CENTER, s_th.accent);
 +        }
-+        ml = p.left + lw;                               /* the menu's left edge */
-+        SetRect(&r, p.left, p.top, p.right, p.top + fh / 5);
-+        ov_fill(&r, RGB(220, 40, 40));                       /* accent */
-+
-+        SelectObject(s_ov.dc, bold);
-+        SetRect(&r, ml + pad, p.top + fh / 5, p.right - pad, p.top + row * 3 / 2);
++        SelectObject(s_ov.dc, tabf);
++        y = side.top + pad + sw * 5 / 8;
++        s_ov.ntab_hit = 0;
++        for (i = 0; i < PG_COUNT; i++) {
++            int on = i == s_ov.page;
++            RECT t;
++            SetRect(&r, side.left, y, side.right, y + row);
++            if (on) {
++                RECT edge;
++                ov_fill(&r, s_th.select);
++                SetRect(&edge, r.left, r.top, r.left + bar + 1, r.bottom);
++                ov_fill(&edge, s_th.accent);
++            }
++            t = r;
++            t.left += pad;
++            ov_text(th_heading(s_page_names[i], caps, sizeof caps), t, DT_LEFT,
++                    on ? RGB(255, 255, 255) : s_th.dim);
++            s_ov.tab_hit[s_ov.ntab_hit++] = r;
++            y += row * 11 / 10;
++        }
++        SelectObject(s_ov.dc, finef);
 +        {
-+            char t[96];
-+            if (lw)                                     /* the logo names it */
-+                snprintf(t, sizeof t, "Settings");
-+            else
-+                snprintf(t, sizeof t, "%s settings", s_cfg.title);
-+            ov_text(t, r, DT_LEFT, RGB(255, 255, 255));
++            int gh = fh, gy = side.bottom - pad - gh, x = side.left + pad;
++            x = ui_prompt(s_ov.dc, x, gy, gh, mode, UI_BTN_LB, "", s_th.text, s_th.dim) - gh + gh / 4;
++            ui_prompt(s_ov.dc, x, gy, gh, mode, UI_BTN_RB, "Category", s_th.text, s_th.dim);
 +        }
-+        SelectObject(s_ov.dc, font);
 +
++        /* The category's name, then its options. */
++        SelectObject(s_ov.dc, headf);
++        SetRect(&r, side.right + pad, p.top + bar + pad / 2, side.right + lwid - pad / 2, p.top + bar + pad / 2 + row * 3 / 2);
++        ov_text(th_heading(s_page_names[s_ov.page], caps, sizeof caps), r, DT_LEFT, RGB(255, 255, 255));
++        y = p.top + bar + pad / 2 + row * 2;
 +        for (i = 0; i < n; i++) {
-+            const char *label;
++            const char *label, *g = ov_group(rows[i]);
 +            char value[48], shown[64];
 +            int sel = i == s_ov.sel;
-+            SetRect(&r, ml + pad / 2, p.top + row * 3 / 2 + row * i,
-+                    p.right - pad / 2, p.top + row * 3 / 2 + row * (i + 1));
++            float frac;
++            RECT t;
++            if (g && (!last || strcmp(g, last))) {
++                SelectObject(s_ov.dc, grpf);
++                SetRect(&r, side.right + pad, y + hrow / 3, side.right + lwid - pad / 2, y + hrow - fh / 8);
++                ov_text(th_heading(g, caps, sizeof caps), r, DT_LEFT | DT_BOTTOM, s_th.accent);
++                y += hrow;
++                last = g;
++            }
++            SelectObject(s_ov.dc, font);
++            SetRect(&r, side.right + pad / 2, y, side.right + lwid - pad / 2, y + row);
 +            s_ov.hit[s_ov.nhit++] = r;
-+            if (sel)
-+                ov_fill(&r, RGB(70, 30, 34));
++            if (sel) {
++                RECT edge;
++                ov_fill(&r, s_th.select);
++                SetRect(&edge, r.left, r.top, r.left + bar, r.bottom);
++                ov_fill(&edge, s_th.accent);
++            }
 +            ov_item(rows[i], &label, value, sizeof value);
-+            r.left += pad / 2; r.right -= pad / 2;
-+            ov_text(label, r, DT_LEFT, sel ? RGB(255, 255, 255)
-+                    : rows[i] == OV_RESTART ? RGB(255, 210, 120) : RGB(190, 194, 205));
-+            if (value[0]) {
-+                snprintf(shown, sizeof shown, sel && !(rows[i] >= OV_ABOUT0 && rows[i] <= OV_ABOUTLAST)
-+                         ? "<  %s  >" : "%s", value);
-+                ov_text(shown, r, DT_RIGHT, sel ? RGB(255, 210, 120) : RGB(150, 200, 255));
++            t = r;
++            t.left += pad / 2;
++            t.right -= pad / 2;
++            ov_text(label, t, DT_LEFT, sel ? RGB(255, 255, 255)
++                    : rows[i] == OV_RESTART ? s_th.hot : s_th.text);
++            if (ov_slider(rows[i], value, &frac)) {
++                int vw = fh * 3, bh = fh * 3 / 4;
++                SetRect(&r, t.right - vw, t.top, t.right, t.bottom);
++                ov_text(value, r, DT_RIGHT, sel ? s_th.hot : s_th.value);
++                SetRect(&r, t.right - vw - fh * 7, t.top + (row - bh) / 2, t.right - vw - fh / 2, t.top + (row - bh) / 2 + bh);
++                ui_slider(s_ov.dc, &r, frac, s_th.accent, ov_mix(s_th.dim, s_th.panel, 35));
++            } else if (ov_toggle(rows[i], value)) {
++                int sh = fh * 9 / 10;
++                SetRect(&r, t.right - sh * 2, t.top + (row - sh) / 2, t.right, t.top + (row - sh) / 2 + sh);
++                ui_switch(s_ov.dc, &r, value[1] == 'n', s_th.accent, ov_mix(s_th.dim, s_th.panel, 35));
++            } else if (value[0]) {
++                int arrows = sel && !(rows[i] >= OV_ABOUT0 && rows[i] <= OV_ABOUTLAST);
++                snprintf(shown, sizeof shown, arrows ? "\x8B  %s  \x9B" : "%s", value);
++                ov_text(shown, t, DT_RIGHT, sel ? s_th.hot : s_th.value);
++            }
++            y += row;
++        }
++
++        /* The description: the selected option's name and what it does. */
++        SetRect(&desc, p.right - dw, p.top + bar, p.right, p.bottom - foot_h);
++        ov_fill(&desc, ov_mix(RGB(255, 255, 255), s_th.panel, 4));
++        if (cur >= 0) {
++            const char *label, *help = ov_help(cur);
++            char value[48];
++            ov_item(cur, &label, value, sizeof value);
++            SelectObject(s_ov.dc, tabf);
++            SetRect(&r, desc.left + pad, desc.top + pad, desc.right - pad, desc.top + pad + row);
++            ov_text(th_heading(label, caps, sizeof caps), r, DT_LEFT | DT_END_ELLIPSIS, RGB(255, 255, 255));
++            if (help) {
++                SelectObject(s_ov.dc, finef);
++                SetRect(&r, desc.left + pad, desc.top + pad + row * 3 / 2, desc.right - pad, desc.bottom - pad);
++                SetTextColor(s_ov.dc, s_th.dim);
++                DrawTextA(s_ov.dc, help, -1, &r, DT_LEFT | DT_WORDBREAK | DT_EDITCONTROL | DT_NOPREFIX);
 +            }
 +        }
 +
-+        SetRect(&r, ml + pad, p.bottom - row * 3 / 2, p.right - pad, p.bottom - pad / 3);
-+        if ((LONG)(s_ov.status_until - GetTickCount()) > 0)
++        /* The footer: a status line for a few seconds, else the prompts. */
++        SelectObject(s_ov.dc, finef);
++        ov_line(side.right, p.right, p.bottom - foot_h, 1, ov_mix(s_th.dim, s_th.panel, 30));
++        if ((LONG)(s_ov.status_until - GetTickCount()) > 0) {
++            SetRect(&r, side.right + pad, p.bottom - foot_h, p.right - pad, p.bottom);
 +            ov_text(s_ov.status, r, DT_LEFT | DT_END_ELLIPSIS, RGB(140, 255, 140));
-+        else if (s_about_open) {
-+            /* The selected row\'s address, so it can be typed in later too. */
-+            char url[96], line[128];
-+            int k = n ? rows[s_ov.sel] - OV_ABOUT0 : -1;
-+            if (k >= 0 && k < FB_ABOUT_MAX_ROWS && fb_about_url(k, url, sizeof url))
-+                snprintf(line, sizeof line, "%s", url);
-+            else
-+                snprintf(line, sizeof line, "Free and open source (MIT). Esc/B: back");
-+            ov_text(line, r, DT_LEFT | DT_END_ELLIPSIS, RGB(130, 134, 145));
++        } else {
++            int h = fh, y0 = p.bottom - foot_h + (foot_h - h) / 2, x = side.right + pad;
++            const char *back = s_launcher ? "Back" : "Close";
++            x = ui_prompt(s_ov.dc, x, y0, h, mode, UI_BTN_OK, "Select", s_th.text, s_th.dim);
++            if (s_ov.page != PG_ABOUT)
++                x = ui_prompt(s_ov.dc, x, y0, h, mode, UI_BTN_CHANGE, "Change", s_th.text, s_th.dim);
++            ui_prompt(s_ov.dc, x, y0, h, mode, UI_BTN_BACK, back, s_th.text, s_th.dim);
 +        }
-+        else
-+            ov_text(s_launcher ? "Arrows/D-pad: move   Enter/A: change   Esc/B: back"
-+                               : "Arrows/D-pad: move   Enter/A: apply   Esc/B: close",
-+                    r, DT_LEFT | DT_END_ELLIPSIS, RGB(130, 134, 145));
++        SelectObject(s_ov.dc, font);
++        DeleteObject(tabf);
++        DeleteObject(headf);
++        DeleteObject(grpf);
++        DeleteObject(finef);
 +        s_ov.rects[s_ov.nrects++] = p;
 +    }
 +    GdiFlush();
@@ -21080,6 +21574,11 @@ index cee70c0..56889a1 100644
 +    if (s_launcher) {
 +        for (k = 0; k < cw * ch; k++)
 +            s_ov.bits[k] |= 0xFF000000u;
++    } else if (s_ov_open) {
++        /* The game dimmed behind the open menu, as a pause screen would;
++         * the boxes take their own opacity below. */
++        for (k = 0; k < cw * ch; k++)
++            s_ov.bits[k] |= 0x99000000u;
 +    }
 +    for (k = 0; !s_launcher && k < s_ov.nrects; k++) {
 +        const RECT *r = &s_ov.rects[k];
@@ -22747,8 +23246,8 @@ index cee70c0..56889a1 100644
 +    cfg_load_once();
 +    if (!getenv("RECOMP_FB_WINDOW") || s_fb_running)
 +        return;
-+    snprintf(s_launcher_version, sizeof s_launcher_version, "%s %s",
-+             s_cfg.title, version ? version : "");
++    snprintf(s_launcher_version, sizeof s_launcher_version, "%s  \xB7  %s",
++             fb_about_name(s_cfg.title), version ? version : "");
 +    snprintf(s_about_version, sizeof s_about_version, "%s", version ? version : "");
 +    s_launcher_play = CreateEventA(NULL, TRUE, FALSE, NULL);
 +    if (!s_launcher_play)
@@ -22792,6 +23291,342 @@ index b9b8c3e..fc9f0d6 100644
  /* The back slot is filled: make it the ready one. An unshown ready frame is
   * overwritten (dropped), never waited for. */
  static void publish(uint32_t bpp)
+diff --git a/src/video/fb_ui.c b/src/video/fb_ui.c
+new file mode 100644
+index 0000000..b7f9dfd
+--- /dev/null
++++ b/src/video/fb_ui.c
+@@ -0,0 +1,283 @@
++/* fb_ui.c - see fb_ui.h. GDI+ through its flat C API, declared here (the
++ * SDK's headers for it are C++ only); gdiplus.dll is part of Windows.
++ *
++ * The button glyphs are drawn shapes, not fonts or images: Xbox's face
++ * buttons as filled circles in their colours with the letter, and
++ * PlayStation's as dark circles holding the coloured cross, circle, square
++ * or triangle. Bumpers are rounded tabs, the d-pad a plus. */
++#include "fb_ui.h"
++
++#include <stdio.h>
++#include <string.h>
++
++typedef struct { float X, Y; } UiPointF;
++typedef struct {
++    UINT32 GdiplusVersion;
++    void  *DebugEventCallback;
++    BOOL   SuppressBackgroundThread;
++    BOOL   SuppressExternalCodecs;
++} UiGdipStartup;
++
++#define GDIPAPI __stdcall
++int GDIPAPI GdiplusStartup(ULONG_PTR *token, const UiGdipStartup *in, void *out);
++int GDIPAPI GdipCreateFromHDC(HDC dc, void **g);
++int GDIPAPI GdipDeleteGraphics(void *g);
++int GDIPAPI GdipSetSmoothingMode(void *g, int mode);
++int GDIPAPI GdipSetPixelOffsetMode(void *g, int mode);
++int GDIPAPI GdipCreateSolidFill(DWORD argb, void **brush);
++int GDIPAPI GdipDeleteBrush(void *brush);
++int GDIPAPI GdipFillEllipse(void *g, void *brush, float x, float y, float w, float h);
++int GDIPAPI GdipFillRectangle(void *g, void *brush, float x, float y, float w, float h);
++int GDIPAPI GdipFillPolygon(void *g, void *brush, const UiPointF *pts, int n, int fill_mode);
++int GDIPAPI GdipCreatePen1(DWORD argb, float width, int unit, void **pen);
++int GDIPAPI GdipDeletePen(void *pen);
++int GDIPAPI GdipSetPenStartCap(void *pen, int cap);
++int GDIPAPI GdipSetPenEndCap(void *pen, int cap);
++int GDIPAPI GdipSetPenLineJoin(void *pen, int join);
++int GDIPAPI GdipDrawEllipse(void *g, void *pen, float x, float y, float w, float h);
++int GDIPAPI GdipDrawRectangle(void *g, void *pen, float x, float y, float w, float h);
++int GDIPAPI GdipDrawLine(void *g, void *pen, float x0, float y0, float x1, float y1);
++int GDIPAPI GdipDrawPolygon(void *g, void *pen, const UiPointF *pts, int n);
++int GDIPAPI GdipDrawArc(void *g, void *pen, float x, float y, float w, float h, float a0, float sweep);
++
++#define ARGB(c) (0xFF000000u | ((DWORD)GetRValue(c) << 16) | ((DWORD)GetGValue(c) << 8) | GetBValue(c))
++
++static void *gfx(HDC dc)
++{
++    static ULONG_PTR token;
++    void *g = NULL;
++    if (!token) {
++        UiGdipStartup in = { 1, NULL, FALSE, FALSE };
++        if (GdiplusStartup(&token, &in, NULL) != 0) {
++            token = 1;              /* don't try again; draw nothing */
++            return NULL;
++        }
++    }
++    if (GdipCreateFromHDC(dc, &g) != 0)
++        return NULL;
++    GdipSetSmoothingMode(g, 4);     /* anti-aliased */
++    GdipSetPixelOffsetMode(g, 2);   /* half-pixel: crisp edges */
++    return g;
++}
++
++static void fill_ellipse(void *g, COLORREF c, float x, float y, float w, float h)
++{
++    void *b;
++    if (GdipCreateSolidFill(ARGB(c), &b) == 0) {
++        GdipFillEllipse(g, b, x, y, w, h);
++        GdipDeleteBrush(b);
++    }
++}
++
++static void fill_rect(void *g, COLORREF c, float x, float y, float w, float h)
++{
++    void *b;
++    if (GdipCreateSolidFill(ARGB(c), &b) == 0) {
++        GdipFillRectangle(g, b, x, y, w, h);
++        GdipDeleteBrush(b);
++    }
++}
++
++/* A pill: a rectangle with round ends, filled. */
++static void fill_pill(void *g, COLORREF c, float x, float y, float w, float h)
++{
++    float r = h / 2;
++    if (w < h) w = h;
++    fill_ellipse(g, c, x, y, h, h);
++    fill_ellipse(g, c, x + w - h, y, h, h);
++    fill_rect(g, c, x + r, y, w - h, h);
++}
++
++static void *pen(COLORREF c, float width)
++{
++    void *p = NULL;
++    if (GdipCreatePen1(ARGB(c), width, 0, &p) == 0) {
++        GdipSetPenStartCap(p, 2);   /* round */
++        GdipSetPenEndCap(p, 2);
++        GdipSetPenLineJoin(p, 2);
++    }
++    return p;
++}
++
++static void text_in(HDC dc, const char *s, int x0, int y0, int x1, int y1, COLORREF c)
++{
++    RECT r;
++    SetRect(&r, x0, y0, x1, y1);
++    SetTextColor(dc, c);
++    DrawTextA(dc, s, -1, &r, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
++}
++
++static int text_w(HDC dc, const char *s)
++{
++    SIZE sz;
++    GetTextExtentPoint32A(dc, s, (int)strlen(s), &sz);
++    return sz.cx;
++}
++
++static const char *key_name(int btn)
++{
++    switch (btn) {
++    case UI_BTN_OK:     return "Enter";
++    case UI_BTN_BACK:   return "Esc";
++    case UI_BTN_X:      return "R";
++    case UI_BTN_Y:      return "Tab";
++    case UI_BTN_LB:     return "Q";
++    case UI_BTN_RB:     return "E";
++    case UI_BTN_UPDOWN: return "Up/Down";
++    case UI_BTN_CHANGE: return "Left/Right";
++    default:            return "Arrows";
++    }
++}
++
++/* The glyph's width for height h. */
++static int glyph_w(HDC dc, int h, int mode, int btn)
++{
++    if (mode == UI_KEYS)
++        return text_w(dc, key_name(btn)) + h * 2 / 3;
++    if (btn == UI_BTN_LB || btn == UI_BTN_RB)
++        return h * 8 / 5;
++    return h;
++}
++
++static void glyph(HDC dc, int x, int y, int h, int mode, int btn, COLORREF text, COLORREF dim)
++{
++    void *g;
++    float fx = (float)x, fy = (float)y, fh = (float)h;
++    if (mode == UI_KEYS) {
++        int w = glyph_w(dc, h, mode, btn);
++        void *p;
++        if ((g = gfx(dc)) != NULL) {
++            if ((p = pen(dim, h > 30 ? 2.0f : 1.2f)) != NULL) {
++                float r = fh / 3, x1 = fx + w - 1, y1 = fy + fh - 1;
++                /* a rounded keycap */
++                GdipDrawArc(g, p, fx, fy, r * 2, r * 2, 180, 90);
++                GdipDrawArc(g, p, x1 - r * 2, fy, r * 2, r * 2, 270, 90);
++                GdipDrawArc(g, p, x1 - r * 2, y1 - r * 2, r * 2, r * 2, 0, 90);
++                GdipDrawArc(g, p, fx, y1 - r * 2, r * 2, r * 2, 90, 90);
++                GdipDrawLine(g, p, fx + r, fy, x1 - r, fy);
++                GdipDrawLine(g, p, fx + r, y1, x1 - r, y1);
++                GdipDrawLine(g, p, fx, fy + r, fx, y1 - r);
++                GdipDrawLine(g, p, x1, fy + r, x1, y1 - r);
++                GdipDeletePen(p);
++            }
++            GdipDeleteGraphics(g);
++        }
++        text_in(dc, key_name(btn), x, y, x + w, y + h, text);
++        return;
++    }
++    if (!(g = gfx(dc)))
++        return;
++    if (btn == UI_BTN_LB || btn == UI_BTN_RB) {
++        int w = glyph_w(dc, h, mode, btn);
++        fill_pill(g, RGB(58, 58, 66), fx, fy + fh * 0.12f, (float)w, fh * 0.76f);
++        GdipDeleteGraphics(g);
++        text_in(dc, mode == UI_PS ? (btn == UI_BTN_LB ? "L1" : "R1") : (btn == UI_BTN_LB ? "LB" : "RB"),
++                x, y, x + w, y + h, RGB(235, 235, 240));
++        return;
++    }
++    if (btn == UI_BTN_MOVE || btn == UI_BTN_UPDOWN || btn == UI_BTN_CHANGE) {
++        /* a d-pad: a plus, the arms used lit */
++        float c = fh / 2, a = fh * 0.30f, t = fh * 0.17f;
++        COLORREF lit = RGB(235, 235, 240), off = RGB(90, 90, 98);
++        fill_rect(g, off, fx + c - a - t / 2, fy + c - t / 2, a * 2 + t, t);
++        fill_rect(g, off, fx + c - t / 2, fy + c - a - t / 2, t, a * 2 + t);
++        if (btn != UI_BTN_CHANGE)
++            fill_rect(g, lit, fx + c - t / 2, fy + c - a - t / 2, t, a * 2 + t);
++        if (btn != UI_BTN_UPDOWN)
++            fill_rect(g, lit, fx + c - a - t / 2, fy + c - t / 2, a * 2 + t, t);
++        GdipDeleteGraphics(g);
++        return;
++    }
++    if (mode == UI_XBOX) {
++        static const COLORREF col[4] = { RGB(16, 124, 16), RGB(232, 17, 35), RGB(0, 120, 215), RGB(216, 160, 0) };
++        static const char *const let[4] = { "A", "B", "X", "Y" };
++        fill_ellipse(g, col[btn], fx, fy, fh, fh);
++        GdipDeleteGraphics(g);
++        text_in(dc, let[btn], x, y, x + h, y + h, RGB(255, 255, 255));
++        return;
++    }
++    {   /* PlayStation: the shape in its colour on a dark button */
++        static const COLORREF col[4] = { RGB(91, 143, 230), RGB(232, 80, 110), RGB(224, 122, 192), RGB(63, 179, 154) };
++        float c = fh / 2, s = fh * 0.24f, w = fh > 30 ? fh / 11 : fh / 9;
++        void *p = pen(col[btn], w);
++        fill_ellipse(g, RGB(40, 40, 46), fx, fy, fh, fh);
++        if (p) {
++            if (btn == UI_BTN_OK) {
++                GdipDrawLine(g, p, fx + c - s, fy + c - s, fx + c + s, fy + c + s);
++                GdipDrawLine(g, p, fx + c - s, fy + c + s, fx + c + s, fy + c - s);
++            } else if (btn == UI_BTN_BACK) {
++                GdipDrawEllipse(g, p, fx + c - s, fy + c - s, s * 2, s * 2);
++            } else if (btn == UI_BTN_X) {
++                GdipDrawRectangle(g, p, fx + c - s * 0.9f, fy + c - s * 0.9f, s * 1.8f, s * 1.8f);
++            } else {
++                UiPointF t[3] = { { fx + c, fy + c - s * 1.05f }, { fx + c + s * 1.1f, fy + c + s * 0.8f },
++                                  { fx + c - s * 1.1f, fy + c + s * 0.8f } };
++                GdipDrawPolygon(g, p, t, 3);
++            }
++            GdipDeletePen(p);
++        }
++        GdipDeleteGraphics(g);
++    }
++}
++
++int ui_prompt_width(HDC dc, int h, int mode, int btn, const char *what)
++{
++    return glyph_w(dc, h, mode, btn) + h / 3 + text_w(dc, what) + h;
++}
++
++int ui_prompt(HDC dc, int x, int y, int h, int mode, int btn, const char *what,
++              COLORREF text, COLORREF dim)
++{
++    int w = glyph_w(dc, h, mode, btn), tw = text_w(dc, what);
++    RECT r;
++    glyph(dc, x, y, h, mode, btn, text, dim);
++    SetRect(&r, x + w + h / 3, y, x + w + h / 3 + tw, y + h);
++    SetTextColor(dc, dim);
++    DrawTextA(dc, what, -1, &r, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
++    return r.right + h;
++}
++
++void ui_pill(HDC dc, const RECT *r, COLORREF fill, COLORREF line)
++{
++    void *g = gfx(dc), *p;
++    float x = (float)r->left, y = (float)r->top, w = (float)(r->right - r->left - 1), h = (float)(r->bottom - r->top - 1);
++    if (!g)
++        return;
++    fill_pill(g, fill, x, y, w + 1, h + 1);
++    if (line != fill && (p = pen(line, h > 40 ? 2.0f : 1.2f)) != NULL) {
++        GdipDrawArc(g, p, x, y, h, h, 90, 180);
++        GdipDrawArc(g, p, x + w - h, y, h, h, 270, 180);
++        GdipDrawLine(g, p, x + h / 2, y, x + w - h / 2, y);
++        GdipDrawLine(g, p, x + h / 2, y + h, x + w - h / 2, y + h);
++        GdipDeletePen(p);
++    }
++    GdipDeleteGraphics(g);
++}
++
++void ui_switch(HDC dc, const RECT *r, int on, COLORREF accent, COLORREF off)
++{
++    void *g = gfx(dc);
++    float h = (float)(r->bottom - r->top), w = (float)(r->right - r->left), k = h * 0.16f;
++    if (!g)
++        return;
++    fill_pill(g, on ? accent : off, (float)r->left, (float)r->top, w, h);
++    fill_ellipse(g, on ? RGB(255, 255, 255) : RGB(150, 150, 158),
++                 on ? r->right - h + k : r->left + k, r->top + k, h - k * 2, h - k * 2);
++    GdipDeleteGraphics(g);
++}
++
++void ui_slider(HDC dc, const RECT *r, float frac, COLORREF accent, COLORREF track)
++{
++    void *g = gfx(dc);
++    float h = (float)(r->bottom - r->top), w = (float)(r->right - r->left);
++    float y = r->top + h / 2, t = h * 0.22f < 2 ? 2 : h * 0.22f, k = h * 0.62f;
++    if (!g)
++        return;
++    if (frac < 0) frac = 0;
++    if (frac > 1) frac = 1;
++    fill_pill(g, track, (float)r->left, y - t / 2, w, t);
++    if (frac > 0)
++        fill_pill(g, accent, (float)r->left, y - t / 2, w * frac < t ? t : w * frac, t);
++    fill_ellipse(g, RGB(255, 255, 255), r->left + (w - k) * frac, y - k / 2, k, k);
++    GdipDeleteGraphics(g);
++}
+diff --git a/src/video/fb_ui.h b/src/video/fb_ui.h
+new file mode 100644
+index 0000000..0dd4649
+--- /dev/null
++++ b/src/video/fb_ui.h
+@@ -0,0 +1,41 @@
++/* fb_ui.h - the menus' drawn controls (fb_present.c): controller button
++ * glyphs, keycaps, on/off switches and slider bars, anti-aliased with
++ * GDI+ into the overlay's DIB. The same in every AsukaNeo port. */
++#ifndef FB_UI_H
++#define FB_UI_H
++
++#ifndef WIN32_LEAN_AND_MEAN
++#define WIN32_LEAN_AND_MEAN
++#endif
++#include <windows.h>
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++/* Which prompts to draw: the keyboard's keys, or an Xbox or PlayStation
++ * pad's buttons, following whatever was used last. */
++enum { UI_KEYS, UI_XBOX, UI_PS };
++
++/* What a prompt is for, drawn as each input device names it. */
++enum { UI_BTN_OK, UI_BTN_BACK, UI_BTN_X, UI_BTN_Y, UI_BTN_LB, UI_BTN_RB,
++       UI_BTN_MOVE, UI_BTN_UPDOWN, UI_BTN_CHANGE };
++
++/* One prompt at (x, y), h tall, then its label in colour dim: a coloured
++ * button, or a keycap with the key's name. Returns the x after it. */
++int ui_prompt(HDC dc, int x, int y, int h, int mode, int btn, const char *what,
++              COLORREF text, COLORREF dim);
++/* The width ui_prompt would take, for centring. */
++int ui_prompt_width(HDC dc, int h, int mode, int btn, const char *what);
++
++/* A pill button filling r: filled with fill, outlined in line. */
++void ui_pill(HDC dc, const RECT *r, COLORREF fill, COLORREF line);
++/* An on/off switch filling r (a pill twice as wide as tall). */
++void ui_switch(HDC dc, const RECT *r, int on, COLORREF accent, COLORREF off);
++/* A slider bar in r, frac (0..1) of it in accent. */
++void ui_slider(HDC dc, const RECT *r, float frac, COLORREF accent, COLORREF track);
++
++#ifdef __cplusplus
++}
++#endif
++#endif
 diff --git a/src/video/pvideo_overlay.c b/src/video/pvideo_overlay.c
 new file mode 100644
 index 0000000..696e4e3

@@ -68,5 +68,6 @@ target_compile_definitions(${PROJECT_NAME} PRIVATE TL_VERSION="${TL_VERSION}")
 # The project art, embedded (src/titanium_legion.rc.in).
 set(TL_OVERLAY_LOGO "${CMAKE_CURRENT_SOURCE_DIR}/assets/titanium-legion-logo.png")
 set(TL_TITLE_MARK "${CMAKE_CURRENT_SOURCE_DIR}/assets/asukaneo-mark.png")
+set(TL_THEME "${CMAKE_CURRENT_SOURCE_DIR}/assets/titanium-legion-theme.txt")
 configure_file(src/titanium_legion.rc.in ${CMAKE_CURRENT_BINARY_DIR}/titanium_legion.rc @ONLY)
 target_sources(${PROJECT_NAME} PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/titanium_legion.rc)
