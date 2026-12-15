@@ -3,9 +3,11 @@ A recompilation of Steel Battalion for the original Xbox, running natively on
 Windows.
 https://github.com/AsukaNeo/titanium-legion
 
-This is a PRE-ALPHA PREVIEW. The first mission plays on a normal pad, but expect
-problems. Report them at https://github.com/AsukaNeo/titanium-legion/issues
-(describe what happened; never attach game files).
+This is a PRE-ALPHA PREVIEW of a port that is still in progress. The first
+mission plays on a normal pad, but expect problems, and expect things to change
+from one build to the next. Report them at
+https://github.com/AsukaNeo/titanium-legion/issues (describe what happened, and
+attach xbox_kernel.log from this folder; never attach game files).
 
 WHAT YOU NEED
   - Your own copy of Steel Battalion for the original Xbox, USA release
@@ -38,18 +40,31 @@ EASY PILOT (on by default)
      it back to reverse.
   8. Right stick aims, RT fires, LT locks on.
 
-  Hold Tab or press RB+Back for a card of every control.
+  Hold Tab or press RB+Back for a card of every control. Settings > Controls
+  has a drawn Controls reference too.
+
+AIMING
+  Aiming is tuned for a thumbstick rather than the original flight-stick lever:
+  small moves stay small, and holding the stick at its edge speeds the aim up for
+  fast turns. Push up to aim up. In Settings > Controls: Look up/down (Standard,
+  or Flight for the game's own direction), Aim sensitivity (40-100%) and Aim
+  acceleration.
 
 KNOWN PROBLEMS
-  - The frame rate can drop to the low 20s.
+  - The map at the top of the cockpit draws in magenta and green instead of the
+    dim green radar display.
+  - The frame rate is about 25-30 in the cockpit and can drop to the low 20s.
+    The Vulkan renderer is slower in this game for now.
+  - Widescreen only stretches the picture.
   - With all 8 pilot slots full, or a blank pilot name, the screen dims and
     nothing says why.
 
 SETTINGS AND SAVES
   - F10: settings, with Exit to Windows. F11 or Alt+Enter: windowed / full
     screen. F12: screenshot.
-  - titaniumlegion.ini, next to the exe, holds the settings. If aiming feels too
-    slow or too fast, change aim_sensitivity under [controls], from 10 to 100.
+  - Renderer: Direct3D 11 (the default) or Vulkan on the GPU, or Software.
+  - titaniumlegion.ini, next to the exe, holds the settings. Delete it to go
+    back to the defaults.
   - Saved pilots are kept in the "saves" folder here.
 
 LEGAL

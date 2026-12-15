@@ -1,5 +1,5 @@
 {
   "title": "Steel Battalion (Titanium Legion)",
-  "description": "Titanium Legion is Steel Battalion for the original Xbox, recompiled to run natively on Windows: no emulator. This is a pre-alpha preview: the first mission plays at about 30 fps on a normal controller with Easy Pilot, which maps the game's 40-button cockpit controller onto a pad. Expect rough edges.",
+  "description": "Titanium Legion is Steel Battalion for the original Xbox, recompiled to run natively on Windows: no emulator. This is an in-progress alpha, shipped as pre-alpha previews: the first mission plays at about 30 fps on a normal controller with Easy Pilot, which maps the game's 40-button cockpit controller onto a pad. Expect rough edges.",
   "install_notes": "Pre-alpha. Needs your own Steel Battalion for the original Xbox (default.xbe SHA-1 338b3e1022f6e4e6a55aee430e091af8113f660e). Download the preview from the releases page and follow its README.txt. The original Steel Battalion controller is not supported yet: play on an Xbox-style pad with Easy Pilot. Needs 64-bit Windows 10 or 11."
 }

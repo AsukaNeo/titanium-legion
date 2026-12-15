@@ -31,6 +31,19 @@ read-modify-write reads its operand once, xchg with memory is atomic, shifts
 by cl keep the flags at a count of zero, and a zero-flag join reads the result:
   https://github.com/apexJCL/xboxrecomp
 
+The critical-section table in patches/xboxrecomp-local.patch
+(src/kernel/kernel_rtl.c), which frees idle slots when it fills, comes from
+Takedawn's xboxrecomp fork (MIT, commit 03b4f22):
+  https://github.com/xenophobentx/xboxrecomp
+
+The Vulkan back end, SMAA, AMD FSR 1, HUD upscaling and the alpha-tested mip
+levels in patches/xboxrecomp-local.patch come from the other AsukaNeo ports'
+toolkits, with code from AntBox (MIT), SMAA (MIT), AMD FidelityFX FSR 1 (MIT),
+Super-xBR, glslang (BSD-3-Clause and others) and the Vulkan headers. Their
+licences and notices are in the toolkit's NOTICE file once the patch is
+applied (src/kernel/texscale/, src/kernel/vk/, src/video/smaa/, src/video/fsr/),
+and the release zip ships glslang's licence (licenses/glslang-LICENSE.txt).
+
 The fixed-function transform and pixel-stage logic in
 patches/xboxrecomp-local.patch follow the design of xemu
 (hw/xbox/nv2a/pgraph/glsl/vsh-ff.c and psh.c, LGPL-2.1-or-later,
