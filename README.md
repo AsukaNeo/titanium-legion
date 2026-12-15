@@ -102,8 +102,8 @@ program. You can check your copy before downloading:
 
 1. Grab the latest preview, `TitaniumLegion-…-windows-x64.zip`, from
    [Releases](https://github.com/AsukaNeo/titanium-legion/releases) and unzip it
-   wherever you like (not Program Files). The preview builds trail this code: the
-   current one has Easy Pilot but not the newer aiming or the Controls page.
+   wherever you like (not Program Files). Each preview is a snapshot of work in
+   progress, so expect the next one to change things.
 2. Run `titanium_legion.exe` and point it at your disc image or `default.xbe`,
    or drop either onto the exe. It checks that it's the right release first.
 3. You'll land on the title card: Play, Easy Pilot, Settings or Exit.
