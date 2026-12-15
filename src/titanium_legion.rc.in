@@ -5,8 +5,10 @@
  * RECOMP_TITLE_CARD: the same art, across the launcher's title card.
  * RECOMP_TITLE_MARK: the author's mark, in a corner of that card. Embedded so
  * a packaged build needs no assets folder beside it.
- * RECOMP_THEME: the settings menu's colours and fonts. */
+ * RECOMP_THEME: the settings menu's colours and fonts.
+ * RECOMP_ICON: the exe's icon, also on the window and taskbar. */
 RECOMP_OVERLAY_LOGO RCDATA "@TL_OVERLAY_LOGO@"
 RECOMP_TITLE_CARD RCDATA "@TL_OVERLAY_LOGO@"
 RECOMP_TITLE_MARK RCDATA "@TL_TITLE_MARK@"
 RECOMP_THEME RCDATA "@TL_THEME@"
+RECOMP_ICON ICON "@TL_ICON@"

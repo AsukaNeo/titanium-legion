@@ -36,6 +36,8 @@ target_include_directories(${PROJECT_NAME} PRIVATE
     # recomp_types.h, which the lifted code includes: a fresh lift
     # writes none, so a build from build.bat takes the toolkit's.
     ${XBOXRECOMP_DIR}/templates/runtime
+    # fb_game.h and fb_ui.h: the Controls page's rows and card (sb_input.c)
+    ${XBOXRECOMP_DIR}/src/video
 )
 target_link_libraries(${PROJECT_NAME} PRIVATE
     xboxrecomp
@@ -69,5 +71,6 @@ target_compile_definitions(${PROJECT_NAME} PRIVATE TL_VERSION="${TL_VERSION}")
 set(TL_OVERLAY_LOGO "${CMAKE_CURRENT_SOURCE_DIR}/assets/titanium-legion-logo.png")
 set(TL_TITLE_MARK "${CMAKE_CURRENT_SOURCE_DIR}/assets/asukaneo-mark.png")
 set(TL_THEME "${CMAKE_CURRENT_SOURCE_DIR}/assets/titanium-legion-theme.txt")
+set(TL_ICON "${CMAKE_CURRENT_SOURCE_DIR}/assets/titanium-legion.ico")
 configure_file(src/titanium_legion.rc.in ${CMAKE_CURRENT_BINARY_DIR}/titanium_legion.rc @ONLY)
 target_sources(${PROJECT_NAME} PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/titanium_legion.rc)

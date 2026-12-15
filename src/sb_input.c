@@ -42,12 +42,15 @@
  */
 #include <windows.h>
 #include <xinput.h>
+#include <math.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "sb_input.h"
+#include "fb_game.h"                /* xboxrecomp src/video: the Controls rows */
+#include "fb_ui.h"                  /* UI_PAD_* */
 
 extern void (*g_xbox_sb_input_hook)(int pad, uint8_t *report);
 extern void (*g_xbox_sb_lamps_hook)(int pad, const uint8_t *lamps, int n);
@@ -95,20 +98,60 @@ static int stick(SHORT v)
     return x < -127 ? -127 : x;
 }
 
-/* The aiming lever on a stick: travel past the dead zone, squared, so a small
- * move is a small correction, up to [controls] aim_sensitivity percent of the
- * lever at the stick's edge. stick() alone starts at a quarter of the lever. */
+/* The aiming lever on a thumbstick. The original is a flight stick with a
+ * hand's worth of travel; a thumbstick has a fraction of that, so the same
+ * mapping is either too twitchy for a small correction or too slow to swing
+ * round. So:
+ * - the dead zone is round and small (both axes together), not a quarter of
+ *   each axis, so a diagonal starts where a straight push does;
+ * - the stick's distance past it is squared, so a small move is a small
+ *   correction, and reaches [controls] aim_sensitivity percent of the lever
+ *   at the edge;
+ * - with [controls] aim_acceleration on (the default), holding the stick at
+ *   its edge ramps that up to the whole lever after a moment, for a fast
+ *   turn the short travel can't give.
+ * [controls] look: standard (the default) aims up with the stick pushed up;
+ * flight is the game's own, like the lever, up to aim down. */
+enum { LOOK_FLIGHT, LOOK_STANDARD };
+static int s_look = LOOK_STANDARD;
 static int s_aim_percent = 70;
+static int s_aim_accel = 1;
 
-static int stick_aim(SHORT v)
+#define AIM_DEAD       0.12f    /* of full travel, round */
+#define AIM_EDGE       0.92f    /* from here the stick is at its edge */
+#define AIM_RAMP_WAIT  150      /* ms at the edge before the ramp starts */
+#define AIM_RAMP_MS    450      /* and to the whole lever */
+
+static void stick_aim(SHORT sx, SHORT sy, DWORD now, int *ax, int *ay)
 {
-    int x = stick(v), mag = x < 0 ? -x : x, out;
-    float t;
-    if (!x)
-        return 0;
-    t = (float)(mag - 31) / 96.0f;
-    out = (int)(t * t * 127.0f * (float)s_aim_percent / 100.0f + 0.5f);
-    return x < 0 ? -out : out;
+    static DWORD edge_since;
+    float x = (float)sx / 32767.0f, y = (float)sy / 32767.0f;
+    float m = sqrtf(x * x + y * y), t, scale, out;
+
+    if (m <= AIM_DEAD) {
+        *ax = *ay = 0;
+        edge_since = 0;
+        return;
+    }
+    if (m > 1.0f)
+        m = 1.0f;
+    t = (m - AIM_DEAD) / (1.0f - AIM_DEAD);
+    scale = (float)s_aim_percent / 100.0f;
+    if (s_aim_accel && m >= AIM_EDGE) {
+        if (!edge_since)
+            edge_since = now ? now : 1;
+        else if (now - edge_since > AIM_RAMP_WAIT) {
+            float r = (float)(now - edge_since - AIM_RAMP_WAIT) / AIM_RAMP_MS;
+            scale += (1.0f - scale) * (r > 1.0f ? 1.0f : r);
+        }
+    } else {
+        edge_since = 0;
+    }
+    out = t * t * scale * 127.0f / sqrtf(x * x + y * y);
+    *ax = (int)(x * out + (x < 0 ? -0.5f : 0.5f));
+    *ay = (int)(y * out + (y < 0 ? -0.5f : 0.5f));
+    *ax = *ax > 127 ? 127 : *ax < -127 ? -127 : *ax;
+    *ay = *ay > 127 ? 127 : *ay < -127 ? -127 : *ay;
 }
 
 /* ---- scripted presses -------------------------------------------------- */
@@ -690,12 +733,116 @@ static void easy_set(int on)
     scheme_save();
 }
 
-/* Before the launcher, which shows the choice. */
+/* ---- the Controls page's rows and card ----------------------------------- */
+
+static int look_get(void) { return s_look; }
+static void look_set(int v) { s_look = v == LOOK_FLIGHT ? LOOK_FLIGHT : LOOK_STANDARD; }
+
+static const char *const s_look_names[] = { "Flight", "Standard" };
+static const char *const s_look_values[] = { "flight", "standard" };
+
+static const FbGameChoice s_look_choice = {
+    "Look up/down", "Layout",
+    "Standard: push the right stick up to aim up. Flight is the game's own, like its "
+    "aiming lever: push up to aim down.",
+    "controls", "look", "TL_LOOK",
+    2, s_look_names, s_look_values, LOOK_STANDARD, look_get, look_set
+};
+
+static const int s_aim_steps[] = { 40, 55, 70, 85, 100 };
+static const char *const s_aim_names[] = { "40%", "55%", "70%", "85%", "100%" };
+static const char *const s_aim_values[] = { "40", "55", "70", "85", "100" };
+
+static int aim_get(void)
+{
+    int i, best = 0;
+    for (i = 1; i < 5; i++)
+        if (abs(s_aim_steps[i] - s_aim_percent) < abs(s_aim_steps[best] - s_aim_percent))
+            best = i;
+    return best;
+}
+static void aim_set(int v) { s_aim_percent = s_aim_steps[v < 0 ? 0 : v > 4 ? 4 : v]; }
+
+static const FbGameChoice s_aim_choice = {
+    "Aim sensitivity", "Layout",
+    "How far the right stick at its edge pushes the aiming lever. Small moves stay "
+    "small either way.",
+    "controls", "aim_sensitivity", "TL_AIM_SENSITIVITY",
+    5, s_aim_names, s_aim_values, 2, aim_get, aim_set
+};
+
+static const char *const s_onoff[] = { "Off", "On" };
+static const char *const s_onoff_ini[] = { "0", "1" };
+
+static int accel_get(void) { return s_aim_accel; }
+static void accel_set(int v) { s_aim_accel = v != 0; }
+
+static const FbGameChoice s_accel_choice = {
+    "Aim acceleration", "Layout",
+    "Hold the right stick at its edge and the aim speeds up to the lever's full "
+    "travel, for the fast turns a thumbstick's short travel can't give.",
+    "controls", "aim_acceleration", "TL_AIM_ACCELERATION",
+    2, s_onoff, s_onoff_ini, 1, accel_get, accel_set
+};
+
+static const FbControlsCard s_card_easy = {
+    "Easy Pilot",
+    {
+        [UI_PAD_LT]     = "Lock on",
+        [UI_PAD_LB]     = "Slide step",
+        [UI_PAD_BACK]   = "Multi-monitor",
+        [UI_PAD_LSTICK] = "Walk and turn",
+        [UI_PAD_DPAD]   = "Map, sub monitor, zoom",
+        [UI_PAD_RT]     = "Main weapon",
+        [UI_PAD_RB]     = "Hold: the second set",
+        [UI_PAD_START]  = "Next start-up step",
+        [UI_PAD_Y]      = "Magazine change",
+        [UI_PAD_X]      = "Weapon con main",
+        [UI_PAD_B]      = "Weapon con sub",
+        [UI_PAD_A]      = "Sub weapon",
+        [UI_PAD_RSTICK] = "Aim; click: sight change",
+    },
+    "RB + A B X Y: chaff, extinguisher, night scope, override. RB + right stick: sight change.\n"
+    "Keyboard: H hatch, I ignition, 6-0 switches, Shift+Backspace eject. Hold Tab in game for all of it."
+};
+
+static const FbControlsCard s_card_classic = {
+    "Classic controls",
+    {
+        [UI_PAD_LT]     = "Brake pedal",
+        [UI_PAD_LB]     = "Slide step pedal",
+        [UI_PAD_BACK]   = "Multi-monitor",
+        [UI_PAD_LSTICK] = "Turn; up/down: sight",
+        [UI_PAD_DPAD]   = "Gears; left/right: zoom",
+        [UI_PAD_RT]     = "Accelerator",
+        [UI_PAD_RB]     = "Hold: the second set",
+        [UI_PAD_START]  = "Next start-up step",
+        [UI_PAD_Y]      = "Magazine change",
+        [UI_PAD_X]      = "Lock on",
+        [UI_PAD_B]      = "Fire",
+        [UI_PAD_A]      = "Main weapon",
+        [UI_PAD_RSTICK] = "Aim; click: sight change",
+    },
+    "RB + A B X Y: chaff, extinguisher, night scope, override. RB + right stick: sight change.\n"
+    "Keyboard: H hatch, I ignition, 6-0 switches, Page Up/Down gears. Hold Tab in game for all of it."
+};
+
+static const FbControlsCard *controls_card(void)
+{
+    return s_guide.classic ? &s_card_classic : &s_card_easy;
+}
+
+/* Before the launcher, which shows the choices. */
 void tl_sb_options_init(void)
 {
     extern void xbox_LauncherSetOption(const char *label, int (*get)(void), void (*set)(int on));
     scheme_load();
     xbox_LauncherSetOption("Easy Pilot", easy_get, easy_set);
+    xbox_FbAddChoice(&s_look_choice);
+    xbox_FbAddChoice(&s_aim_choice);
+    xbox_FbAddChoice(&s_accel_choice);
+    xbox_FbSetControlsCard(controls_card, "Controls reference",
+                           "The controls in use, Easy Pilot or classic, on a controller, with the keyboard under it.");
 }
 
 /* ---- the report --------------------------------------------------------- */
@@ -767,8 +914,9 @@ static void sb_fill(int pad, uint8_t *report)
             sight_x = stick(g->sThumbRX);
             sight_y = stick(g->sThumbRY);
         } else {
-            aim_x = stick_aim(g->sThumbRX);
-            aim_y = stick_aim(g->sThumbRY);
+            stick_aim(g->sThumbRX, g->sThumbRY, GetTickCount(), &aim_x, &aim_y);
+            if (s_look == LOOK_STANDARD)
+                aim_y = -aim_y;
         }
         /* The menus move on the sight-change stick, across too: the name
          * grid at pilot entry needs it. */

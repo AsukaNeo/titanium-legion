@@ -171,7 +171,12 @@ static void tl_default_env(void)
         if (!getenv(defaults[i][0]))
             _putenv_s(defaults[i][0], defaults[i][1]);
 
-    /* The renderer: the GPU back end unless [display] renderer=software.
+    /* The renderer: the GPU back end, Direct3D 11 unless [display]
+     * renderer=vulkan (which falls back to Direct3D 11 itself if Vulkan won't
+     * start), or the CPU with renderer=software. Direct3D 11 stays the
+     * default here: walking in Mission 00 Vulkan held 20 fps where Direct3D 11
+     * held 25-30 (2026-12-14), as on AgesGT Offline, whose visibility tests
+     * are the first suspect; this game runs one a test too.
      * Settled here, before anything asks, because the back end is chosen
      * once. The ini is the one the window reads (fb_present.c): RECOMP_INI,
      * then the working directory, then beside the exe. TL_PB_BACKEND_SET
@@ -200,7 +205,9 @@ static void tl_default_env(void)
             }
         }
         GetPrivateProfileStringA("display", "renderer", "gpu", val, sizeof val, ini);
-        _putenv_s("RECOMP_PB_BACKEND", _stricmp(val, "software") ? "d3d11" : "cpu");
+        _putenv_s("RECOMP_PB_BACKEND", !_stricmp(val, "software") ? "cpu"
+                                       : !_stricmp(val, "gpu") || !_stricmp(val, "d3d11")
+                                       ? "d3d11" : "vulkan");
         _putenv_s("TL_PB_BACKEND_SET", "1");
 
         /* [display] frame_rate: the game's frame rate, 60 (the console's)
@@ -415,8 +422,10 @@ static void tl_launcher(void)
     if (!on)
         return;
     xbox_LauncherRun(TL_VERSION);
-    if (getenv("TL_PB_BACKEND_SET"))
-        _putenv_s("RECOMP_PB_BACKEND", xbox_FramebufferWindowGpu() ? "d3d11" : "cpu");
+    if (getenv("TL_PB_BACKEND_SET")) {
+        int gpu = xbox_FramebufferWindowGpu();      /* 0 software, 1 D3D11, 2 Vulkan */
+        _putenv_s("RECOMP_PB_BACKEND", gpu == 2 ? "vulkan" : gpu ? "d3d11" : "cpu");
+    }
 }
 
 /* ── Forward declarations ──────────────────────────────────── */

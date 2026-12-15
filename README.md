@@ -92,9 +92,15 @@ From the title card to walking:
 8. Aim with the **right stick**, fire with **RT** and lock on with **LT**. Hold
    **Tab** or press **RB+Back** for a card of every control.
 
-The right stick starts gently and speeds up towards its edge. If aiming feels too
-slow or too fast, set `aim_sensitivity` under `[controls]` in `titaniumlegion.ini`,
-from 10 to 100 (the default is 70).
+Aiming is tuned for a thumbstick rather than the original's flight-stick lever:
+the dead zone is small and round, small moves stay small, and with **Aim
+acceleration** on (the default) holding the stick at its edge speeds the aim up
+to the lever's full travel for fast turns. Settings > Controls has **Look
+up/down** (Standard, push up to aim up, by default; Flight is the game's own),
+**Aim sensitivity** (40-100%, default 70%), **Aim acceleration**, and a
+**Controls reference** card for Easy Pilot or classic. They are saved under
+`[controls]` in `titaniumlegion.ini` (`look`, `aim_sensitivity`,
+`aim_acceleration`).
 
 ## Starting the VT
 
@@ -227,6 +233,18 @@ on the GPU, and the neighbouring-texture case in `nv2a_gpu_d3d11.cpp`. Two
 fixes from other ports' toolkits too: a thread created suspended waits for
 `NtResumeThread`, and the critical-section shadow table frees idle slots when it
 fills (Takedawn's, MIT) instead of letting every later lock go unlocked.
+From the other AsukaNeo ports' toolkits: the Vulkan renderer, SMAA, FSR 1 and
+HUD upscaling (AgesGT Offline's), the window icon, and IronWing's fixes for a
+freeze in D3D's fence wait (DMA GET follows the pushbuffer walker, the fence is
+published before a software interrupt, events count their sets), its
+thread-suspend and heap fixes, and the CPU rasteriser's composite matrix.
+
+The Vulkan renderer builds with or without the Vulkan SDK: without it, CMake
+fetches the Vulkan headers and glslang (`-DXBOXRECOMP_VULKAN=OFF` leaves it
+out). Direct3D 11 is the default renderer (`[display] renderer=gpu`):
+walking in Mission 00 Vulkan (`renderer=vulkan`) held 20 fps where Direct3D 11
+held 25-30. Vulkan falls back to Direct3D 11 if it won't start; `software` is
+the CPU.
 
 ```bash
 git clone -b v0.19.0 https://github.com/sp00nznet/xboxrecomp ../xboxrecomp
