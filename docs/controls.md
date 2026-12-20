@@ -50,6 +50,16 @@ full travel for fast turns. In Settings > Controls:
 | Aim sensitivity | 40%, 55%, 70% (the default), 85%, 100% | `[controls] aim_sensitivity` |
 | Aim acceleration | On (the default) or Off | `[controls] aim_acceleration` |
 
+## Controls on screen
+
+In the cockpit, the controls in use stay on screen: in the bars either side of
+the picture when a 4:3 picture leaves room in a wider window (the left bar has
+the pad's left side and the keyboard, the right bar its right side and the RB
+combinations), or as a small card in the picture's top-left corner when it
+doesn't (widescreen, stretch, the pilot view). They follow Easy Pilot or
+classic. Settings > Controls > **Controls on screen** turns them off
+(`[controls] onscreen`).
+
 ## The classic layout
 
 | Pad | Controller |

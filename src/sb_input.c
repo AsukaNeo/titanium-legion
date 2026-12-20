@@ -832,6 +832,31 @@ static const FbControlsCard *controls_card(void)
     return s_guide.classic ? &s_card_classic : &s_card_easy;
 }
 
+const struct FbControlsCard *tl_sb_controls_card(void)
+{
+    return controls_card();
+}
+
+int tl_sb_in_cockpit(void)
+{
+    return s_stage != S_OUTSIDE;
+}
+
+/* The controls on screen while you play: in the bars beside a 4:3 picture
+ * when they are wide enough, else a small card in a corner (sb_help.c). */
+static int s_onscreen = 1;
+
+int tl_sb_onscreen(void) { return s_onscreen; }
+static void onscreen_set(int v) { s_onscreen = v != 0; }
+
+static const FbGameChoice s_onscreen_choice = {
+    "Controls on screen", "Layout",
+    "In the cockpit, the controls in use beside the picture when there is room either "
+    "side of it, or a small card in a corner when there isn't.",
+    "controls", "onscreen", "TL_ONSCREEN",
+    2, s_onoff, s_onoff_ini, 1, tl_sb_onscreen, onscreen_set
+};
+
 /* Before the launcher, which shows the choices. */
 void tl_sb_options_init(void)
 {
@@ -841,6 +866,7 @@ void tl_sb_options_init(void)
     xbox_FbAddChoice(&s_look_choice);
     xbox_FbAddChoice(&s_aim_choice);
     xbox_FbAddChoice(&s_accel_choice);
+    xbox_FbAddChoice(&s_onscreen_choice);
     xbox_FbSetControlsCard(controls_card, "Controls reference",
                            "The controls in use, Easy Pilot or classic, on a controller, with the keyboard under it.");
 }

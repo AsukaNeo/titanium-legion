@@ -182,7 +182,7 @@ Press **F10** at any time, or choose Settings on the title card:
   the window shows made frames up to your display's refresh) and an **FPS
   counter**
 - **Controls**: **Easy Pilot**, **Look up/down**, **Aim sensitivity**, **Aim
-  acceleration**, a **Controls reference** card, **Rumble**, **stick dead zone**,
+  acceleration**, a **Controls reference** card, **Controls on screen**, **Rumble**, **stick dead zone**,
   **square stick** and **PlayStation pads**
 - **Master volume**, **Take screenshot**, **Save settings**, **Exit to Windows**
 

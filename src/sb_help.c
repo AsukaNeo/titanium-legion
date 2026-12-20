@@ -1,6 +1,9 @@
 /*
  * The help over the frame: a prompt for the start-up step the game is
- * waiting on, and a card of the controls while Tab is held (or RB+Back).
+ * waiting on, a card of the controls while Tab is held (or RB+Back), and in
+ * the cockpit the controls in use on screen: beside the picture when the
+ * window leaves bars either side of it (a 4:3 picture in a wider window),
+ * else a small card in a corner ([controls] onscreen).
  * Painted with GDI into the window's layer (g_xbox_fb_layer_hook), on the
  * presenting thread, only when what it shows changes.
  */
@@ -10,6 +13,10 @@
 #include <string.h>
 
 #include "sb_input.h"
+#include "fb_game.h"                /* xboxrecomp src/video: FbControlsCard */
+#include "fb_ui.h"                  /* UI_PAD_* */
+
+void xbox_FramebufferPictureRect(int cw, int ch, int *x, int *y, int *w, int *h);
 
 extern int (*g_xbox_fb_layer_hook)(HDC dc, uint32_t *bits, int w, int h);
 
@@ -211,12 +218,176 @@ static void paint_prompt(HDC dc, uint32_t *bits, int w, int h, const char *head,
     seal_alpha(bits, w, h, &box, 0xD0);
 }
 
+/* ---- the controls on screen ---------------------------------------------- */
+
+/* Each side of the pad in its own bar: the button and what it does now, from
+ * the Controls reference card's labels (sb_input.c), so it follows Easy
+ * Pilot or classic. */
+typedef struct { int part; const char *chip; COLORREF fill; } Part;
+
+#define CHIP     RGB(58, 66, 54)
+static const Part s_left_parts[] = {
+    {UI_PAD_LT, "LT", CHIP}, {UI_PAD_LB, "LB", CHIP}, {UI_PAD_LSTICK, "L stick", CHIP},
+    {UI_PAD_DPAD, "D-pad", CHIP}, {UI_PAD_BACK, "Back", CHIP},
+};
+static const Part s_right_parts[] = {
+    {UI_PAD_RT, "RT", CHIP}, {UI_PAD_RB, "RB", CHIP}, {UI_PAD_RSTICK, "R stick", CHIP},
+    {UI_PAD_Y, "Y", RGB(196, 156, 24)}, {UI_PAD_X, "X", RGB(40, 110, 200)},
+    {UI_PAD_B, "B", RGB(190, 50, 46)}, {UI_PAD_A, "A", RGB(60, 150, 60)},
+    {UI_PAD_START, "Start", CHIP},
+};
+
+/* A button: a pill with its name, or a disc for A B X Y. */
+static void chip(HDC dc, const Part *p, int x, int y, int w, int h)
+{
+    HBRUSH br = CreateSolidBrush(p->fill), ob;
+    HPEN pen = CreatePen(PS_SOLID, 1, RGB(110, 124, 104)), op;
+    int disc = p->chip[1] == 0;
+    ob = (HBRUSH)SelectObject(dc, br);
+    op = (HPEN)SelectObject(dc, pen);
+    if (disc)
+        Ellipse(dc, x, y, x + h, y + h);
+    else
+        RoundRect(dc, x, y, x + w, y + h, h, h);
+    SelectObject(dc, ob);
+    SelectObject(dc, op);
+    DeleteObject(br);
+    DeleteObject(pen);
+    text(dc, p->chip, x, y, disc ? h : w, h, DT_CENTER, INK);
+}
+
+/* Text wrapped into a box, centred on `mid`; returns its height. */
+static int wrapped(HDC dc, const char *s, int x, int mid, int w, COLORREF c, int draw)
+{
+    RECT r;
+    SetRect(&r, x, 0, x + w, 0);
+    DrawTextA(dc, s, -1, &r, DT_WORDBREAK | DT_NOPREFIX | DT_CALCRECT);
+    if (draw) {
+        int hgt = r.bottom;
+        SetRect(&r, x, mid - hgt / 2, x + w, mid - hgt / 2 + hgt);
+        SetTextColor(dc, c);
+        DrawTextA(dc, s, -1, &r, DT_WORDBREAK | DT_NOPREFIX);
+    }
+    return r.bottom;
+}
+
+/* One bar: its heading, its side's buttons, then one line of the card's
+ * notes (the RB combinations on the right, the keyboard on the left). The
+ * text is sized to the bar, and each row is as tall as its label wraps to;
+ * it shrinks until the whole panel fits the window's height. */
+static int side_layout(HDC dc, const FbControlsCard *card, int bw, int px, const Part *parts, int n,
+                       const char *notes, int draw, int x0, int y0, const char *heading)
+{
+    int m = bw / 12, row = px * 3, chh = px * 3 / 2, chw = px * 4, gap = m / 2 + px / 3;
+    int lw = bw - 2 * m - chw - gap, y = y0, i;
+    HFONT plain = font(px, 0), bold = font(px, 1), small = font(px * 5 / 6, 0);
+    HFONT old = (HFONT)SelectObject(dc, bold);
+
+    if (draw)
+        text(dc, heading, x0 + m, y, bw - 2 * m, row, DT_LEFT, ACCENT);
+    y += row + px / 2;
+    for (i = 0; i < n; i++) {
+        const char *label = card ? card->label[parts[i].part] : NULL;
+        int lh, rh;
+        if (!label)
+            continue;
+        SelectObject(dc, plain);
+        lh = wrapped(dc, label, 0, 0, lw, INK, 0);
+        rh = lh + px > row ? lh + px : row;
+        if (draw) {
+            SelectObject(dc, bold);
+            chip(dc, &parts[i], x0 + m, y + (rh - chh) / 2, chw, chh);
+            SelectObject(dc, plain);
+            wrapped(dc, label, x0 + m + chw + gap, y + rh / 2, lw, INK, 1);
+        }
+        y += rh;
+    }
+    if (notes && *notes) {
+        int nh;
+        SelectObject(dc, small);
+        y += px;
+        nh = wrapped(dc, notes, 0, 0, bw - 2 * m, DIM, 0);
+        if (draw)
+            wrapped(dc, notes, x0 + m, y + nh / 2, bw - 2 * m, DIM, 1);
+        y += nh;
+    }
+    SelectObject(dc, old);
+    DeleteObject(plain);
+    DeleteObject(bold);
+    DeleteObject(small);
+    return y - y0;
+}
+
+static void paint_side(HDC dc, uint32_t *bits, int w, int h, int x0, int bw,
+                       const Part *parts, int n, const char *heading, const char *notes)
+{
+    const FbControlsCard *card = (const FbControlsCard *)tl_sb_controls_card();
+    int px = h / 44, top = h / 10;
+    RECT bar;
+
+    if (px > bw / 13) px = bw / 13;
+    while (px > 9 && top + side_layout(dc, card, bw, px, parts, n, notes, 0, 0, 0, heading) > h - h / 20)
+        px--;
+    if (px < 9) px = 9;
+    SetRect(&bar, x0, 0, x0 + bw, h);
+    fill_alpha(bits, w, h, &bar, 0x080C0A, 0xF0);
+    SetBkMode(dc, TRANSPARENT);
+    side_layout(dc, card, bw, px, parts, n, notes, 1, x0, top, heading);
+    seal_alpha(bits, w, h, &bar, 0xF0);
+}
+
+/* Without room beside the picture: the few controls a fight needs, small, in
+ * the picture's top-left corner. */
+static void paint_corner(HDC dc, uint32_t *bits, int w, int h, int px0, int py0, int pw)
+{
+    static const Part parts[] = {
+        {UI_PAD_RT, "RT", CHIP}, {UI_PAD_LT, "LT", CHIP}, {UI_PAD_A, "A", RGB(60, 150, 60)},
+        {UI_PAD_RSTICK, "R stick", CHIP}, {UI_PAD_START, "Start", CHIP},
+    };
+    const FbControlsCard *card = (const FbControlsCard *)tl_sb_controls_card();
+    int px = h / 60, row, chw, chh, bw, i, n = 0, y;
+    HFONT plain, bold, old;
+    RECT box;
+
+    if (px < 10) px = 10;
+    row = px * 2;
+    chh = px * 3 / 2;
+    chw = px * 4;
+    bw = pw / 4 < px * 18 ? px * 18 : pw / 4;
+    for (i = 0; i < (int)(sizeof parts / sizeof parts[0]); i++)
+        n += card && card->label[parts[i].part] != NULL;
+    SetRect(&box, px0 + px, py0 + px, px0 + px + bw, py0 + px + row * (n + 1) + px);
+    fill_alpha(bits, w, h, &box, 0x080C0A, 0xB8);
+    plain = font(px, 0);
+    bold = font(px, 1);
+    SetBkMode(dc, TRANSPARENT);
+    old = (HFONT)SelectObject(dc, bold);
+    y = box.top + px / 2;
+    for (i = 0; i < (int)(sizeof parts / sizeof parts[0]); i++) {
+        const char *label = card ? card->label[parts[i].part] : NULL;
+        if (!label)
+            continue;
+        SelectObject(dc, bold);
+        chip(dc, &parts[i], box.left + px / 2, y + (row - chh) / 2, chw, chh);
+        SelectObject(dc, plain);
+        text(dc, label, box.left + px / 2 + chw + px / 2, y, bw - chw - px * 3 / 2, row,
+             DT_LEFT | DT_END_ELLIPSIS, INK);
+        y += row;
+    }
+    text(dc, "Hold Tab or RB+Back: every control", box.left + px / 2, y, bw - px, row,
+         DT_LEFT | DT_END_ELLIPSIS, DIM);
+    SelectObject(dc, old);
+    DeleteObject(plain);
+    DeleteObject(bold);
+    seal_alpha(bits, w, h, &box, 0xB8);
+}
+
 static int layer(HDC dc, uint32_t *bits, int w, int h)
 {
-    static int last_key = -1, last_w, last_h;
+    static int last_key = -1, last_w, last_h, last_px, last_pw, last_mode;
     const TlSbGuide *g = tl_sb_guide();
     char head[80], how[120];
-    int key;
+    int key, px, py, pw, ph, mode = 0;
 
     head[0] = 0;
     how[0] = 0;
@@ -259,20 +430,45 @@ static int layer(HDC dc, uint32_t *bits, int w, int h)
             break;
         }
     }
-    if (!g->card && !head[0]) {
+    /* The controls on screen: 1 beside the picture, 2 in a corner. */
+    xbox_FramebufferPictureRect(w, h, &px, &py, &pw, &ph);
+    if (!g->card && tl_sb_onscreen() && tl_sb_in_cockpit() && tl_sb_controls_card())
+        mode = px >= 150 && px * 100 >= w * 7 ? 1 : 2;
+    if (!g->card && !head[0] && !mode) {
         last_key = -1;
         return 0;
     }
     key = g->card ? 1000000 + g->classic : g->step * 2 + g->classic + 100 * g->step * 100 + g->switches * 10000 + g->ask_lamp + 1;
-    if (key == last_key && w == last_w && h == last_h)
+    if (key == last_key && w == last_w && h == last_h && px == last_px && pw == last_pw && mode == last_mode)
         return 1;
     last_key = key;
     last_w = w;
     last_h = h;
+    last_px = px;
+    last_pw = pw;
+    last_mode = mode;
     memset(bits, 0, (size_t)w * h * 4);
-    if (g->card)
+    if (g->card) {
         paint_card(dc, bits, w, h);
-    else
+        return 2;
+    }
+    if (mode == 1) {
+        const FbControlsCard *card = (const FbControlsCard *)tl_sb_controls_card();
+        char left[512] = "", right[512] = "";
+        const char *nl = card->notes ? strchr(card->notes, '\n') : NULL;
+        if (card->notes) {                  /* line 1 on the right, line 2 on the left */
+            snprintf(right, sizeof right, "%.*s", nl ? (int)(nl - card->notes) : (int)strlen(card->notes), card->notes);
+            if (nl)
+                snprintf(left, sizeof left, "%s", nl + 1);
+        }
+        paint_side(dc, bits, w, h, 0, px, s_left_parts, (int)(sizeof s_left_parts / sizeof s_left_parts[0]),
+                   g->classic ? "CLASSIC" : "EASY PILOT", left);
+        paint_side(dc, bits, w, h, px + pw, w - px - pw, s_right_parts,
+                   (int)(sizeof s_right_parts / sizeof s_right_parts[0]), "CONTROLS", right);
+    } else if (mode == 2) {
+        paint_corner(dc, bits, w, h, px < 0 ? 0 : px, py < 0 ? 0 : py, pw > w ? w : pw);
+    }
+    if (head[0])
         paint_prompt(dc, bits, w, h, head, how);
     return 2;
 }

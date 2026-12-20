@@ -25450,7 +25450,7 @@ index 0000000..f526b4b
 +#endif
 +#endif
 diff --git a/src/video/fb_present.c b/src/video/fb_present.c
-index cee70c0..2537372 100644
+index cee70c0..ddb595b 100644
 --- a/src/video/fb_present.c
 +++ b/src/video/fb_present.c
 @@ -7,28 +7,92 @@
@@ -25734,7 +25734,7 @@ index cee70c0..2537372 100644
          memcpy(dst, s_present[s_present_idx],
                 (size_t)s_fb_width * s_fb_height * 4);
          copied = 1;
-@@ -241,76 +309,500 @@ void xbox_FramebufferWindowFrameStats(uint32_t draws)
+@@ -241,76 +309,510 @@ void xbox_FramebufferWindowFrameStats(uint32_t draws)
      InterlockedExchange(&s_frame_draws, (LONG)draws);
  }
  
@@ -26130,6 +26130,16 @@ index cee70c0..2537372 100644
 +    *y = (int)(-top * k);
 +}
 +
++/* Where the picture sits in a cw x ch client area, as the presenter places
++ * it: the scale setting's fit, or the title's crop. What is left either side
++ * is the pillarbox a title's layer may use (a controls panel beside the
++ * picture). Window thread, like the layer hook. */
++void xbox_FramebufferPictureRect(int cw, int ch, int *x, int *y, int *w, int *h)
++{
++    fit_rect(cw, ch, x, y, w, h);
++    crop_rect(cw, ch, x, y, w, h);
++}
++
 +/* A title's own layer over the frame, for the help it wants to show: called
 + * on the presenting thread each frame with a window-sized BGRA image and a DC
 + * on it. Returns 0 to hide the layer, 1 to show it as it stands, 2 when it
@@ -26266,7 +26276,7 @@ index cee70c0..2537372 100644
 +            if (!(l & (1 << 30)))
 +                InterlockedExchange(&s_ov_key, VK_F10);
 +            return 0;
-+        }
+         }
 +        if ((w == VK_RETURN && m == WM_SYSKEYDOWN && (l & (1 << 29)))
 +            || w == VK_F11) {
 +            if (!(l & (1 << 30)))
@@ -26282,12 +26292,12 @@ index cee70c0..2537372 100644
 +            /* The overlay (or the launcher) has the keyboard; arrows repeat. */
 +            InterlockedExchange(&s_ov_key, (LONG)w);
 +            return 0;
-         }
++        }
 +        xbox_InputKeySet((int)w, 1);
          /* RECOMP_KEY_TRACE: each key as it arrives, edge-triggered.
           *
           * The obvious diagnostic -- sampling which keys are held, once a
-@@ -332,43 +824,23 @@ static LRESULT CALLBACK fb_wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
+@@ -332,43 +834,23 @@ static LRESULT CALLBACK fb_wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
      case WM_KEYUP:
      case WM_SYSKEYUP:
          xbox_InputKeySet((int)w, 0);
@@ -26342,7 +26352,7 @@ index cee70c0..2537372 100644
      }
      return DefWindowProcA(h, m, w, l);
  }
-@@ -454,201 +926,3938 @@ int xbox_FramebufferDumpBmp(const char *path)
+@@ -454,198 +936,3935 @@ int xbox_FramebufferDumpBmp(const char *path)
      return 0;
  }
  
@@ -26419,13 +26429,6 @@ index cee70c0..2537372 100644
 +}
 +
 +static void ov_status(const char *msg)
-+{
-+    snprintf(s_ov.status, sizeof s_ov.status, "%s", msg);
-+    s_ov.status_until = GetTickCount() + 3000;
-+    s_ov.dirty = 1;
-+}
-+
-+static void ov_set_open(int on)
  {
 -    static LONG lw, lh;
 -    RECT c;
@@ -26433,6 +26436,13 @@ index cee70c0..2537372 100644
 -    GetClientRect(hwnd, &c);
 -    cw = c.right - c.left; ch = c.bottom - c.top;
 -    if (cw <= 0 || ch <= 0)
++    snprintf(s_ov.status, sizeof s_ov.status, "%s", msg);
++    s_ov.status_until = GetTickCount() + 3000;
++    s_ov.dirty = 1;
++}
++
++static void ov_set_open(int on)
++{
 +    if (s_launcher || on == (s_ov_open != 0))
          return;
 -    if (cw != lw || ch != lh) {
@@ -26704,7 +26714,7 @@ index cee70c0..2537372 100644
 +    if (s_launcher == LAUNCHER_CARD || page == PG_ABOUT) {
 +        memcpy(rows, all, sizeof all[0] * n);
 +        return n;
-     }
++    }
 +    for (i = 0; i < n; i++) {
 +        int j, r = all[i];
 +        if (ov_page_of(r) != page)
@@ -26712,7 +26722,7 @@ index cee70c0..2537372 100644
 +        for (j = m++; j > 0 && ov_rank(rows[j - 1]) > ov_rank(r); j--)
 +            rows[j] = rows[j - 1];
 +        rows[j] = r;
-+    }
+     }
 +    return m;
 +}
  
@@ -26742,9 +26752,6 @@ index cee70c0..2537372 100644
 +}
  
 -    if (!getenv("RECOMP_FB_WINDOW"))
--        return;
--    if (InterlockedCompareExchange(&s_fb_running, 1, 0) != 0)
--        return;
 +
 +static const char *scale_name(int s)
 +{
@@ -30446,13 +30453,10 @@ index cee70c0..2537372 100644
 +    HANDLE th;
 +
 +    if (!getenv("RECOMP_FB_WINDOW") || s_fb_closed)
-+        return;
-+    if (InterlockedCompareExchange(&s_fb_running, 1, 0) != 0)
-+        return;
-     th = CreateThread(NULL, 0, fb_thread, NULL, 0, NULL);
-     if (th)
-         CloseHandle(th);
-@@ -656,4 +4865,54 @@ void xbox_FramebufferWindowStart(void)
+         return;
+     if (InterlockedCompareExchange(&s_fb_running, 1, 0) != 0)
+         return;
+@@ -656,4 +4875,54 @@ void xbox_FramebufferWindowStart(void)
          InterlockedExchange(&s_fb_running, 0);
  }
  

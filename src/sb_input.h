@@ -46,6 +46,16 @@ typedef struct {
 
 const TlSbGuide *tl_sb_guide(void);
 
+/* In the cockpit: from the first start-up step until a menu. */
+int tl_sb_in_cockpit(void);
+
+/* [controls] onscreen: the controls beside the picture, or in a corner. */
+int tl_sb_onscreen(void);
+
+/* The controls card for the layout in use (fb_game.h's FbControlsCard). */
+struct FbControlsCard;
+const struct FbControlsCard *tl_sb_controls_card(void);
+
 /* Install the prompts and the controls card over the frame (sb_help.c). */
 void tl_sb_help_init(void);
 
