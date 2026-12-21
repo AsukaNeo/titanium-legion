@@ -171,12 +171,11 @@ static void tl_default_env(void)
         if (!getenv(defaults[i][0]))
             _putenv_s(defaults[i][0], defaults[i][1]);
 
-    /* The renderer: the GPU back end, Direct3D 11 unless [display]
-     * renderer=vulkan (which falls back to Direct3D 11 itself if Vulkan won't
-     * start), or the CPU with renderer=software. Direct3D 11 stays the
-     * default here: walking in Mission 00 Vulkan held 20 fps where Direct3D 11
-     * held 25-30 (2026-12-14), as on AgesGT Offline, whose visibility tests
-     * are the first suspect; this game runs one a test too.
+    /* The renderer: the GPU back end, Vulkan unless [display] renderer=gpu
+     * (Direct3D 11; Vulkan also falls back to it if it won't start), or the
+     * CPU with renderer=software. Vulkan held 20 fps in Mission 00 where
+     * Direct3D 11 held 25-30 until the visibility tests stopped waiting
+     * (toolkit, 2026-12-21); both hold 28-30 now.
      * Settled here, before anything asks, because the back end is chosen
      * once. The ini is the one the window reads (fb_present.c): RECOMP_INI,
      * then the working directory, then beside the exe. TL_PB_BACKEND_SET
@@ -204,7 +203,7 @@ static void tl_default_env(void)
                 strncat(ini, "\\titaniumlegion.ini", sizeof ini - strlen(ini) - 1);
             }
         }
-        GetPrivateProfileStringA("display", "renderer", "gpu", val, sizeof val, ini);
+        GetPrivateProfileStringA("display", "renderer", "vulkan", val, sizeof val, ini);
         _putenv_s("RECOMP_PB_BACKEND", !_stricmp(val, "software") ? "cpu"
                                        : !_stricmp(val, "gpu") || !_stricmp(val, "d3d11")
                                        ? "d3d11" : "vulkan");

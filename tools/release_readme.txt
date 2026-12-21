@@ -13,7 +13,7 @@ WHAT YOU NEED
   - Your own copy of Steel Battalion for the original Xbox, USA release
     (version 1): its disc image (.iso), or its files (default.xbe and the media
     folder). Nothing from the game is included in this download.
-  - Windows 10 or 11, 64-bit, and a graphics card with Direct3D 11.
+  - Windows 10 or 11, 64-bit, and a graphics card with Vulkan 1.3 or Direct3D 11.
   - An Xbox-style controller is recommended.
 
 FIRST START
@@ -54,7 +54,6 @@ KNOWN PROBLEMS
   - The map at the top of the cockpit draws in magenta and green instead of the
     dim green radar display.
   - The frame rate is about 25-30 in the cockpit and can drop to the low 20s.
-    The Vulkan renderer is slower in this game for now.
   - Widescreen only stretches the picture.
   - With all 8 pilot slots full, or a blank pilot name, the screen dims and
     nothing says why.
@@ -62,7 +61,7 @@ KNOWN PROBLEMS
 SETTINGS AND SAVES
   - F10: settings, with Exit to Windows. F11 or Alt+Enter: windowed / full
     screen. F12: screenshot.
-  - Renderer: Direct3D 11 (the default) or Vulkan on the GPU, or Software.
+  - Renderer: Vulkan (the default) or Direct3D 11 on the GPU, or Software.
   - titaniumlegion.ini, next to the exe, holds the settings. Delete it to go
     back to the defaults.
   - Saved pilots are kept in the "saves" folder here.

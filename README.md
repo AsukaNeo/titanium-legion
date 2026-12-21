@@ -66,11 +66,11 @@ is included here.
 
 - ✅ Campaign: create or load a pilot, and Mission 00 from the start-up to its end, into the story scenes and the next sortie
 - ✅ The cockpit start-up, walking, aiming, the weapons, Bink movies, the dialogue boxes
-- ✅ GPU renderer (Direct3D 11, or Vulkan from the settings) with the cockpit's float depth, shadows and HUD lines, up to 8x the Xbox's resolution
+- ✅ GPU renderer (Vulkan, or Direct3D 11 from the settings) with the cockpit's float depth, shadows and HUD lines, up to 8x the Xbox's resolution
 - ✅ Easy Pilot: the cockpit on a normal pad, with prompts through the start-up
 - ✅ A title screen and a settings menu (also over the game on F10) shared by every AsukaNeo port
 - 🚧 The top map draws in magenta and green instead of the console's dim green radar display
-- 🚧 The frame rate: about 25-30 in the cockpit on Direct3D 11, dipping into the low 20s; Vulkan is slower here for now
+- 🚧 The frame rate: about 25-30 in the cockpit (the game draws 30), dipping into the low 20s
 - 🚧 Widescreen only stretches the picture
 - 🚧 With all 8 pilot slots full, or a blank pilot name, the screen dims and nothing says why
 - 🚧 Only Mission 00 has really been played; little beyond it has been tried
@@ -86,7 +86,7 @@ graphics cards are very welcome.
 
 - *Steel Battalion* for the original Xbox, the **North American release**, as a
   disc image (`.iso`) or its files (`default.xbe` and the media folder)
-- 64-bit Windows 10 or 11 and a graphics card that does Direct3D 11
+- 64-bit Windows 10 or 11 and a graphics card that does Vulkan 1.3 or Direct3D 11
 - An Xbox-style controller (recommended)
 
 Only this release works, because Titanium Legion is built from its exact
@@ -171,9 +171,8 @@ Press **F10** at any time, or choose Settings on the title card:
 
 - **Fullscreen**, **VSync**, **Scale** (fit, integer or stretch) and the
   **Filter** used to scale the picture to your window
-- **Renderer**: Direct3D 11 or Vulkan on the GPU, or the console's way on the
-  CPU. Direct3D 11 is the default: in the cockpit it runs faster than Vulkan
-  does yet
+- **Renderer**: Vulkan or Direct3D 11 on the GPU, or the console's way on the
+  CPU. Vulkan is the default, and falls back to Direct3D 11 if it won't start
 - **Render resolution**: up to 8x the Xbox's (5120x3840)
 - **Anisotropic filtering** up to 16x, **Sharpening**, **Anti-aliasing** (SMAA
   or FXAA), **FSR 1** as the window filter, **HUD and menu upscaling** and
