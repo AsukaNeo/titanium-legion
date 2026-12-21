@@ -24,10 +24,11 @@ thread-suspend and heap fixes, and the CPU rasteriser's composite matrix.
 
 The Vulkan renderer builds with or without the Vulkan SDK: without it, CMake
 fetches the Vulkan headers and glslang (`-DXBOXRECOMP_VULKAN=OFF` leaves it
-out). Direct3D 11 is the default renderer (`[display] renderer=gpu`):
-walking in Mission 00 Vulkan (`renderer=vulkan`) held 20 fps where Direct3D 11
-held 25-30. Vulkan falls back to Direct3D 11 if it won't start; `software` is
-the CPU.
+out). Direct3D 11 is the default renderer (`[display] renderer=gpu`). Vulkan
+(`renderer=vulkan`) used to hold 20 fps in Mission 00 where Direct3D 11 held
+25-30: it waited on every visibility test. With those answered later (and
+`RECOMP_VIS_SYNC=1` for the old wait) both hold 28-30 against the game's 30.
+Vulkan falls back to Direct3D 11 if it won't start; `software` is the CPU.
 
 ```bash
 git clone -b v0.19.0 https://github.com/sp00nznet/xboxrecomp ../xboxrecomp
