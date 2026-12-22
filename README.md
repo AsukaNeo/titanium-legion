@@ -21,8 +21,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/AsukaNeo/titanium-legion/releases"><b>Preview builds</b></a>
-  &nbsp;·&nbsp; <a href="#getting-started">Getting started</a>
+  <a href="#getting-started">Getting started</a>
   &nbsp;·&nbsp; <a href="#controls-and-settings">Settings</a>
   &nbsp;·&nbsp; <a href="#if-something-goes-wrong">Troubleshooting</a>
   &nbsp;·&nbsp; <a href="https://github.com/AsukaNeo/titanium-legion/issues">Report a bug</a>
