@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <b>A recompilation of <i>Steel Battalion</i> for the original Xbox, running natively on Windows.</b><br>
+  <b><i>Steel Battalion</i> for the original Xbox, recompiled to run natively on Windows.</b><br>
   You bring your own copy of the game.
 </p>
 
@@ -22,9 +22,8 @@
 
 <p align="center">
   <a href="https://github.com/AsukaNeo/titanium-legion/releases"><b>Preview builds</b></a>
-  &nbsp;·&nbsp; <a href="#status">Status</a>
   &nbsp;·&nbsp; <a href="#getting-started">Getting started</a>
-  &nbsp;·&nbsp; <a href="#easy-pilot">Easy Pilot</a>
+  &nbsp;·&nbsp; <a href="#settings">Settings</a>
   &nbsp;·&nbsp; <a href="#if-something-goes-wrong">Troubleshooting</a>
   &nbsp;·&nbsp; <a href="https://github.com/AsukaNeo/titanium-legion/issues">Report a bug</a>
   &nbsp;·&nbsp; <a href="#more-ports">More ports</a>
@@ -33,10 +32,9 @@
 
 > [!WARNING]
 > **This is an in-progress alpha, not a finished port.** The first mission plays
-> on a normal controller, but expect rough edges: the cockpit's top map draws in
-> the wrong colours, the frame rate dips into the low 20s, and only one person
-> has played it by hand, on one controller. Things will change, break and get
-> fixed from one build to the next. If you try it, please
+> on a normal controller, but expect rough edges: the frame rate dips into the
+> low 20s, and only one person has played it by hand, on one controller. Things
+> will change, break and get fixed from one build to the next. If you try it, please
 > [open an issue](https://github.com/AsukaNeo/titanium-legion/issues) for
 > anything you hit.
 
