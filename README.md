@@ -26,7 +26,7 @@
   &nbsp;·&nbsp; <a href="#controls-and-settings">Settings</a>
   &nbsp;·&nbsp; <a href="#if-something-goes-wrong">Troubleshooting</a>
   &nbsp;·&nbsp; <a href="https://github.com/AsukaNeo/titanium-legion/issues">Report a bug</a>
-  &nbsp;·&nbsp; <a href="#more-ports">More ports</a>
+  &nbsp;·&nbsp; <a href="#more-from-me">More from me</a>
   &nbsp;·&nbsp; <a href="https://ko-fi.com/asukaneo">Support on Ko-fi</a>
 </p>
 
@@ -51,32 +51,26 @@ is included here.
 
 ## What you get
 
-| | Xbox | Titanium Legion |
-|---|---|---|
-| Resolution | 640x480 | Up to 8x (5120x3840) |
-| Frame rate | 30 in the cockpit | The game's 30, with frame generation up to your display's refresh rate |
-| Image options | None | Anisotropic filtering, sharpening, SMAA or FXAA, AMD FSR 1 upscaling, HUD upscaling |
-| Display | Your TV | Windowed or fullscreen, 4:3 or a wider cockpit |
-| Controls | The Steel Battalion controller | An Xbox-style pad and the keyboard, with Easy Pilot |
-| Saves | The console's hard drive | A `saves` folder next to the exe |
+Mission 00 plays from the cockpit start-up to its end, into the story scenes and
+the next sortie: walking, aiming, the weapons, movies and the dialogue boxes.
 
-## Status
+### Enhancements
 
-- ✅ Campaign: create or load a pilot, and Mission 00 from the start-up to its end, into the story scenes and the next sortie
-- ✅ The cockpit start-up, walking, aiming, the weapons, Bink movies, the dialogue boxes
-- ✅ GPU renderer (Vulkan, or Direct3D 11 from the settings) with the cockpit's float depth, shadows and HUD lines, up to 8x the Xbox's resolution
-- ✅ Easy Pilot: the cockpit on a normal pad, with prompts through the start-up
-- ✅ A title screen and a settings menu (also over the game on F10) shared by every AsukaNeo port
-- ✅ Widescreen: the cockpit widens to 3:2, as far as its model goes, with menus and films at 4:3; an **Outside view** setting shows more of the battlefield through the windshield
-- ✅ The top monitor's radar map in its own dim green
-- 🚧 The frame rate: about 25-30 in the cockpit (the game draws 30), dipping into the low 20s
-- 🚧 With all 8 pilot slots full, or a blank pilot name, the screen dims and nothing says why
-- 🚧 Only Mission 00 has really been played; little beyond it has been tried
-- 🚧 Hand-tested by one person on one controller; the classic layout and most of the keyboard panel only by script
-- ⛔ The original Steel Battalion controller isn't supported yet
+- Up to 8x the Xbox resolution, with the cockpit's depth, shadows and HUD lines
+- The game's 30 fps, with frame generation up to your display's refresh rate
+- Anisotropic filtering, sharpening, SMAA or FXAA, AMD FSR 1 and HUD upscaling
+- A wider cockpit (3:2), and an **Outside view** setting that shows more through the windshield
+- Easy Pilot: the cockpit on a normal pad and the keyboard (below)
+- Saves in a `saves` folder next to the exe
 
-It has only been tested on an NVIDIA GeForce RTX 5080. Reports from other
-graphics cards are very welcome.
+### In progress and known issues
+
+- The frame rate is about 25-30 in the cockpit, dipping into the low 20s
+- With all 8 pilot slots full, or a blank pilot name, the screen dims and nothing says why
+- Only Mission 00 has really been played
+- Hand-tested by one person on one controller
+- The original Steel Battalion controller isn't supported yet
+- It has only been tested on an NVIDIA GeForce RTX 5080. Reports from other graphics cards are very welcome.
 
 ## Getting started
 
@@ -192,24 +186,11 @@ hood. Release zips come from `tools/make_release.py`, which builds with
 exe. [docs/from-other-ports.md](docs/from-other-ports.md) lists ideas taken
 from other Xbox recomps.
 
-## More ports
+## More from me
 
-The other Xbox games I've recompiled to run natively on Windows. Each one
-needs your own copy of the game.
-
-| Port | Plays |
-|---|---|
-| [Exonerated](https://github.com/AsukaNeo/Exonerated) | *Deathrow* |
-| [Aggro Royale](https://github.com/AsukaNeo/aggro-royale) | *Aggressive Inline* |
-| [Famous Biker 2](https://github.com/AsukaNeo/famous-biker-2) | *Dave Mirra Freestyle BMX 2* |
-| [BMX After Dark](https://github.com/AsukaNeo/bmx-after-dark) | *BMX XXX* |
-| [AgesGT Offline](https://github.com/AsukaNeo/agesgt-offline) | *Sega GT Online* |
-| [IronWing](https://github.com/AsukaNeo/ironwing) | *GunValkyrie* (beta) |
-| [Swords to a Gunfight 2](https://github.com/AsukaNeo/swordstoagunfight2) | *Unreal Championship 2* (beta) |
-
-All of them, new ones included, are listed at
-[github.com/AsukaNeo](https://github.com/AsukaNeo). In the game,
-**Settings > About** has the same links.
+All of my other ports are listed on my [GitHub page](https://github.com/AsukaNeo).
+If you'd like to support them, you can buy me a coffee on
+[Ko-fi](https://ko-fi.com/asukaneo).
 
 ## Credits
 
@@ -225,11 +206,6 @@ All of them, new ones included, are listed at
 - A professional coder's input throughout
 
 Licences and details for all of these are in [NOTICE](NOTICE).
-
-## Support
-
-If you'd like to support this and the other ports, you can buy me a coffee on
-[Ko-fi](https://ko-fi.com/asukaneo).
 
 ## AI assistance
 
