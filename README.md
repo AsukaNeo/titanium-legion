@@ -58,7 +58,7 @@ is included here.
 | Resolution | 640x480 | Up to 8x (5120x3840) |
 | Frame rate | 30 in the cockpit | The game's 30, with frame generation up to your display's refresh rate |
 | Image options | None | Anisotropic filtering, sharpening, SMAA or FXAA, AMD FSR 1 upscaling, HUD upscaling |
-| Display | Your TV | Windowed or fullscreen |
+| Display | Your TV | Windowed or fullscreen, 4:3 or a wider cockpit |
 | Controls | The Steel Battalion controller | An Xbox-style pad and the keyboard, with Easy Pilot |
 | Saves | The console's hard drive | A `saves` folder next to the exe |
 
@@ -69,9 +69,9 @@ is included here.
 - ✅ GPU renderer (Vulkan, or Direct3D 11 from the settings) with the cockpit's float depth, shadows and HUD lines, up to 8x the Xbox's resolution
 - ✅ Easy Pilot: the cockpit on a normal pad, with prompts through the start-up
 - ✅ A title screen and a settings menu (also over the game on F10) shared by every AsukaNeo port
-- 🚧 The top map draws in magenta and green instead of the console's dim green radar display
+- ✅ Widescreen: the cockpit widens to 3:2, as far as its model goes, with menus and films at 4:3; an **Outside view** setting shows more of the battlefield through the windshield
+- ✅ The top monitor's radar map in its own dim green
 - 🚧 The frame rate: about 25-30 in the cockpit (the game draws 30), dipping into the low 20s
-- 🚧 Widescreen only stretches the picture
 - 🚧 With all 8 pilot slots full, or a blank pilot name, the screen dims and nothing says why
 - 🚧 Only Mission 00 has really been played; little beyond it has been tried
 - 🚧 Hand-tested by one person on one controller; the classic layout and most of the keyboard panel only by script
@@ -171,6 +171,10 @@ Press **F10** at any time, or choose Settings on the title card:
 
 - **Fullscreen**, **VSync**, **Scale** (fit, integer or stretch) and the
   **Filter** used to scale the picture to your window
+- **Widescreen**: the cockpit drawn wider (3:2, as far as its model goes;
+  a 16:9 screen keeps thin bars), menus and films at 4:3, and **Outside view**
+  (Standard, Wider or Widest) for more of the battlefield through the
+  windshield, with or without widescreen
 - **Renderer**: Vulkan or Direct3D 11 on the GPU, or the console's way on the
   CPU. Vulkan is the default, and falls back to Direct3D 11 if it won't start
 - **Render resolution**: up to 8x the Xbox's (5120x3840)

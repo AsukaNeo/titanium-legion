@@ -9,6 +9,8 @@
 #ifndef TL_SB_INPUT_H
 #define TL_SB_INPUT_H
 
+#include <stdint.h>
+
 enum {
     SB_MAIN_WEAPON, SB_FIRE, SB_LOCK_ON, SB_EJECT, SB_HATCH, SB_IGNITION,
     SB_START, SB_MULTIMON_OPEN, SB_MAP_ZOOM, SB_MODE_SELECT, SB_SUB_MONITOR,
@@ -51,6 +53,9 @@ int tl_sb_in_cockpit(void);
 
 /* [controls] onscreen: the controls beside the picture, or in a corner. */
 int tl_sb_onscreen(void);
+/* The game's camera matrices (D3DXMatrixPerspectiveFovLH, wrapped in
+ * recomp_manual.c): widescreen and the outside view's field of view. */
+void tl_view_camera(uint32_t ret, float *fovy, float *aspect);
 
 /* The controls card for the layout in use (fb_game.h's FbControlsCard). */
 struct FbControlsCard;

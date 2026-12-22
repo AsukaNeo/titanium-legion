@@ -47,6 +47,7 @@ typedef void (*recomp_func_t)(void);
 /* ── Register state (defined in xbox_memory_layout.c) ──────── */
 
 #include "gen/recomp_types.h"   /* thread-local register model (replaces a plain extern) */
+#include "sb_input.h"           /* tl_view_camera */
 __declspec(dllimport) unsigned long __stdcall GetCurrentThreadId(void);
 extern ptrdiff_t g_xbox_mem_offset;
 
@@ -922,4 +923,36 @@ void tl_manual_init(void)
 {
     extern void (*g_xbox_spin_wait_hook)(uint32_t va);
     g_xbox_spin_wait_hook = tl_spin_wait_hook;
+}
+
+/* ---- widescreen and the outside view -----------------------------------------
+ * sub_00194E96: D3DXMatrixPerspectiveFovLH(out, fovy, aspect, zn, zf),
+ * stdcall, which builds every camera's matrix. sb_input.c (tl_view_camera)
+ * widens the cockpit's for widescreen and the outside view's for its setting.
+ * TL_CAM_LOG=1 names each caller once. */
+extern void sub_00194E96_gen(void);
+static float memf(uint32_t va) { uint32_t u = MEM32(va); float f; memcpy(&f, &u, 4); return f; }
+static void set_memf(uint32_t va, float f) { uint32_t u; memcpy(&u, &f, 4); MEM32(va) = u; }
+void sub_00194E96(void)
+{
+    static int log = -1, nseen;
+    static uint32_t seen[64];
+    uint32_t ret = MEM32(g_esp);
+    float fovy = memf(g_esp + 8), aspect = memf(g_esp + 12);
+    if (log < 0)
+        log = getenv("TL_CAM_LOG") != NULL;
+    if (log) {
+        int i;
+        for (i = 0; i < nseen && seen[i] != ret; i++)
+            ;
+        if (i == nseen && nseen < 64) {
+            seen[nseen++] = ret;
+            fprintf(stderr, "[CAM] from %08X: out %08X fovy %.4f aspect %.4f zn %g zf %g\n", ret,
+                    MEM32(g_esp + 4), fovy, aspect, memf(g_esp + 16), memf(g_esp + 20));
+        }
+    }
+    tl_view_camera(ret, &fovy, &aspect);
+    set_memf(g_esp + 8, fovy);
+    set_memf(g_esp + 12, aspect);
+    sub_00194E96_gen();
 }

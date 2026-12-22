@@ -404,6 +404,39 @@ static void script_apply(ScriptOut *o)
 #define VIEW_H 242.0f
 
 extern void xbox_FramebufferSetCrop(float x, float y, float w, float h);
+extern void xbox_FramebufferSetAspect(float aspect);
+extern int xbox_FramebufferWindowWidescreen(void);
+
+/* ---- the view ----------------------------------------------------------------
+ * Widescreen: the cockpit is a 3D model drawn by one camera (its matrix built
+ * from 0x0002D302), and the windshield's HUD and the monitors are part of it.
+ * With [display] widescreen that camera widens to COCKPIT_WIDE, as far as the
+ * model reaches: at 16:9 its edges run out and the pieces behind them float.
+ * The frame is shown at that shape, so the window keeps a thin pillarbox at
+ * 16:9. Menus, briefings and films are 2D or their own 4:3 cameras, and are
+ * shown at 4:3 rather than stretched.
+ *
+ * The outside view: the battlefield is drawn by two square cameras (0x00041FE7,
+ * 0x000420AF) into a texture on the main monitor, so the windshield shows the
+ * same slice of the world at any window shape. The Outside view setting widens
+ * their field of view, so more of the battlefield fits the same windshield. */
+#define COCKPIT_CAM   0x0002D302u
+#define COCKPIT_WIDE  1.5f
+
+static int s_outside_fov;               /* percent wider, 0 = the game's */
+static volatile int s_cockpit_wide;     /* the cockpit camera was widened */
+
+void tl_view_camera(uint32_t ret, float *fovy, float *aspect)
+{
+    if (ret == COCKPIT_CAM && *aspect > 1.32f && *aspect < 1.34f) {
+        s_cockpit_wide = xbox_FramebufferWindowWidescreen() != 0;
+        if (s_cockpit_wide)
+            *aspect = COCKPIT_WIDE;
+    }
+    if ((ret == 0x00041FE7u || ret == 0x000420AFu) && *aspect > 0.99f && *aspect < 1.01f
+            && s_outside_fov > 0)
+        *fovy = 2.0f * atanf(tanf(*fovy * 0.5f) * (1.0f + (float)s_outside_fov / 100.0f));
+}
 
 static TlSbGuide s_guide = { TL_STEP_NONE, 0, -1, 0, 1, 0 };
 static DWORD s_lamp_seen[40];       /* when each lamp last changed brightness */
@@ -849,6 +882,20 @@ static int s_onscreen = 1;
 int tl_sb_onscreen(void) { return s_onscreen; }
 static void onscreen_set(int v) { s_onscreen = v != 0; }
 
+static const int s_fov_steps[] = { 0, 20, 40 };
+static const char *const s_fov_names[] = { "Standard", "Wider", "Widest" };
+static const char *const s_fov_values[] = { "0", "20", "40" };
+static int fov_get(void) { return s_outside_fov >= 40 ? 2 : s_outside_fov >= 20 ? 1 : 0; }
+static void fov_set(int v) { s_outside_fov = s_fov_steps[v < 0 ? 0 : v > 2 ? 2 : v]; }
+
+static const FbGameChoice s_fov_choice = {
+    "Outside view", "View",
+    "How much of the battlefield the windshield shows. Wider fits more in at the sides "
+    "and above, with everything a little smaller. From the next sortie.",
+    "view", "outside", "TL_OUTSIDE_VIEW",
+    3, s_fov_names, s_fov_values, 0, fov_get, fov_set
+};
+
 static const FbGameChoice s_onscreen_choice = {
     "Controls on screen", "Layout",
     "In the cockpit, the controls in use beside the picture when there is room either "
@@ -867,6 +914,7 @@ void tl_sb_options_init(void)
     xbox_FbAddChoice(&s_aim_choice);
     xbox_FbAddChoice(&s_accel_choice);
     xbox_FbAddChoice(&s_onscreen_choice);
+    xbox_FbAddChoice(&s_fov_choice);
     xbox_FbSetControlsCard(controls_card, "Controls reference",
                            "The controls in use, Easy Pilot or classic, on a controller, with the keyboard under it.");
 }
@@ -1015,10 +1063,18 @@ static void sb_fill(int pad, uint8_t *report)
         }
         if (edge(12, key(VK_F9) || (shift && pad_start) || sc.view))
             s_guide.view = !s_guide.view;
-        if (s_guide.view && s_stage != S_OUTSIDE)
-            xbox_FramebufferSetCrop(VIEW_X, VIEW_Y, VIEW_W, VIEW_H);
-        else
-            xbox_FramebufferSetCrop(0, 0, 0, 0);
+        {
+            /* the frame's shape, and the main monitor's window within it,
+             * which the widened cockpit camera draws narrower */
+            int cockpit = s_stage != S_OUTSIDE, wide = xbox_FramebufferWindowWidescreen();
+            float squeeze = cockpit && wide && s_cockpit_wide ? (4.0f / 3.0f) / COCKPIT_WIDE : 1.0f;
+            xbox_FramebufferSetAspect(!wide ? 0.0f : squeeze < 1.0f ? COCKPIT_WIDE : 4.0f / 3.0f);
+            if (s_guide.view && cockpit)
+                xbox_FramebufferSetCrop(320.0f + (VIEW_X - 320.0f) * squeeze, VIEW_Y,
+                                        VIEW_W * squeeze, VIEW_H);
+            else
+                xbox_FramebufferSetCrop(0, 0, 0, 0);
+        }
         step = step_button((pad_start && !shift) || key(VK_RETURN) || sc.step, now);
         if (step >= 0)
             set_bit(report, menu && step == SB_START ? SB_MAIN_WEAPON : step);
