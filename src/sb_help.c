@@ -11,10 +11,16 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include <ctype.h>
+#include <stdlib.h>
 
 #include "sb_input.h"
 #include "fb_game.h"                /* xboxrecomp src/video: FbControlsCard */
 #include "fb_ui.h"                  /* UI_PAD_* */
+
+/* xboxrecomp src/input/xinput_xbox.h: the port's last read came from a
+ * DualShock 4 or DualSense. */
+int xbox_InputPortIsPlayStation(DWORD dwPort);
 
 void xbox_FramebufferPictureRect(int cw, int ch, int *x, int *y, int *w, int *h);
 
@@ -138,12 +144,103 @@ static HFONT font(int px, int bold)
                        DEFAULT_PITCH | FF_SWISS, "Segoe UI");
 }
 
+/* Text is UTF-8, for the PlayStation buttons' shapes. */
+static int draw_utf8(HDC dc, const char *s, RECT *r, UINT fmt)
+{
+    WCHAR w[1024];
+    if (!MultiByteToWideChar(CP_UTF8, 0, s, -1, w, 1024))
+        return DrawTextA(dc, s, -1, r, fmt);
+    return DrawTextW(dc, w, -1, r, fmt);
+}
+
 static void text(HDC dc, const char *s, int x, int y, int w, int h, UINT fmt, COLORREF c)
 {
     RECT r;
     SetRect(&r, x, y, x + w, y + h);
     SetTextColor(dc, c);
-    DrawTextA(dc, s, -1, &r, fmt | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
+    draw_utf8(dc, s, &r, fmt | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
+}
+
+/* ---- PlayStation names --------------------------------------------------- */
+
+/* Whether the buttons are named for a PlayStation pad: while one drives the
+ * game, as the menus' prompts do (RECOMP_UI_PROMPTS=ps or xbox forces it,
+ * for screenshots). Set at the top of each repaint. */
+static int s_ps;
+
+static int pad_is_ps(void)
+{
+    const char *force = getenv("RECOMP_UI_PROMPTS");
+    if (force && !_stricmp(force, "ps"))
+        return 1;
+    if (force && !_stricmp(force, "xbox"))
+        return 0;
+    return xbox_InputPortIsPlayStation(0) != 0;
+}
+
+#define PS_CROSS    "\xE2\x9C\x95"        /* U+2715 */
+#define PS_CIRCLE   "\xE2\x97\x8B"        /* U+25CB */
+#define PS_SQUARE   "\xE2\x97\xBB"        /* U+25FB, as big as the others */
+#define PS_TRIANGLE "\xE2\x96\xB3"        /* U+25B3 */
+
+static const struct { const char *xbox, *ps; } s_names[] = {
+    {"RB", "R1"}, {"LB", "L1"}, {"RT", "R2"}, {"LT", "L2"},
+    {"Back", "Create"}, {"Start", "Options"},
+    {"A", PS_CROSS}, {"B", PS_CIRCLE}, {"X", PS_SQUARE}, {"Y", PS_TRIANGLE},
+};
+
+/* Pad text with each button named for the pad in use: whole words only, so
+ * "Aim" keeps its A. Only for text that names pad buttons, never keys. */
+static const char *padw(const char *s, char *out, size_t n)
+{
+    size_t o = 0;
+    if (!s_ps || !s)
+        return s;
+    while (*s && o + 1 < n) {
+        size_t len = 0, k;
+        const char *rep = NULL;
+        if (isalnum((unsigned char)*s)) {
+            while (isalnum((unsigned char)s[len]))
+                len++;
+            for (k = 0; k < sizeof s_names / sizeof s_names[0]; k++)
+                if (strlen(s_names[k].xbox) == len && !strncmp(s, s_names[k].xbox, len))
+                    rep = s_names[k].ps;
+        } else {
+            len = 1;
+        }
+        if (rep) {
+            size_t rl = strlen(rep);
+            if (o + rl >= n)
+                break;
+            memcpy(out + o, rep, rl);
+            o += rl;
+        } else {
+            if (o + len >= n)
+                break;
+            memcpy(out + o, s, len);
+            o += len;
+        }
+        s += len;
+    }
+    out[o] = 0;
+    return out;
+}
+
+/* A hint "Pad: ...  Keyboard: ...": only the pad part renamed. */
+static void pad_hint(char *how, size_t n)
+{
+    char tmp[256], *kb;
+    if (!s_ps)
+        return;
+    kb = strstr(how, "Keyboard:");
+    if (kb) {
+        char pad[256], named[256];
+        snprintf(pad, sizeof pad, "%.*s", (int)(kb - how), how);
+        snprintf(tmp, sizeof tmp, "%s%s", padw(pad, named, sizeof named), kb);
+    } else {
+        padw(how, tmp, sizeof tmp);
+    }
+    snprintf(how, n, "%s", tmp);
 }
 
 static void table(HDC dc, const char *title, const Row *rows, int n, int x, int y, int w,
@@ -158,7 +255,9 @@ static void table(HDC dc, const char *title, const Row *rows, int n, int x, int 
     SelectObject(dc, plain);
     for (i = 0; i < n; i++, y += row) {
         text(dc, rows[i].what, x, y, c1, row, DT_LEFT, INK);
-        text(dc, rows[i].pad, x + c1, y, c2, row, DT_LEFT, strcmp(rows[i].pad, "-") ? INK : DIM);
+        char pad[96];
+        text(dc, padw(rows[i].pad, pad, sizeof pad), x + c1, y, c2, row, DT_LEFT,
+             strcmp(rows[i].pad, "-") ? INK : DIM);
         text(dc, rows[i].keys, x + c1 + c2, y, c3, row, DT_LEFT, strcmp(rows[i].keys, "-") ? INK : DIM);
     }
 }
@@ -237,12 +336,15 @@ static const Part s_right_parts[] = {
     {UI_PAD_START, "Start", CHIP},
 };
 
-/* A button: a pill with its name, or a disc for A B X Y. */
+/* A button: a pill with its name, or a disc for A B X Y; for a PlayStation
+ * pad, its names (L2, R1, Options) and its shapes in their colours on a dark
+ * disc, as the menus draw them. */
 static void chip(HDC dc, const Part *p, int x, int y, int w, int h)
 {
-    HBRUSH br = CreateSolidBrush(p->fill), ob;
-    HPEN pen = CreatePen(PS_SOLID, 1, RGB(110, 124, 104)), op;
     int disc = p->chip[1] == 0;
+    HBRUSH br = CreateSolidBrush(disc && s_ps ? CHIP : p->fill), ob;
+    HPEN pen = CreatePen(PS_SOLID, 1, RGB(110, 124, 104)), op;
+    char name[32];
     ob = (HBRUSH)SelectObject(dc, br);
     op = (HPEN)SelectObject(dc, pen);
     if (disc)
@@ -253,7 +355,35 @@ static void chip(HDC dc, const Part *p, int x, int y, int w, int h)
     SelectObject(dc, op);
     DeleteObject(br);
     DeleteObject(pen);
-    text(dc, p->chip, x, y, disc ? h : w, h, DT_CENTER, INK);
+    if (disc && s_ps) {
+        /* The shape drawn in lines, the same size whatever the font has. */
+        static const struct { char xbox; COLORREF c; } face[] = {
+            {'A', RGB(120, 160, 236)}, {'B', RGB(232, 90, 90)},
+            {'X', RGB(222, 130, 200)}, {'Y', RGB(70, 196, 160)},
+        };
+        int k, cx = x + h / 2, cy = y + h / 2, r = h * 3 / 10, lw = h / 11 < 1 ? 1 : h / 11;
+        for (k = 0; k < 4; k++)
+            if (face[k].xbox == p->chip[0]) {
+                HPEN sp = CreatePen(PS_SOLID, lw, face[k].c);
+                HGDIOBJ op2 = SelectObject(dc, sp), ob2 = SelectObject(dc, GetStockObject(NULL_BRUSH));
+                if (k == 0) {                       /* cross */
+                    MoveToEx(dc, cx - r * 4 / 5, cy - r * 4 / 5, NULL); LineTo(dc, cx + r * 4 / 5, cy + r * 4 / 5);
+                    MoveToEx(dc, cx + r * 4 / 5, cy - r * 4 / 5, NULL); LineTo(dc, cx - r * 4 / 5, cy + r * 4 / 5);
+                } else if (k == 1) {                /* circle */
+                    Ellipse(dc, cx - r, cy - r, cx + r + 1, cy + r + 1);
+                } else if (k == 2) {                /* square */
+                    Rectangle(dc, cx - r * 4 / 5, cy - r * 4 / 5, cx + r * 4 / 5 + 1, cy + r * 4 / 5 + 1);
+                } else {                            /* triangle */
+                    POINT t[3] = {{cx, cy - r}, {cx + r, cy + r * 7 / 10}, {cx - r, cy + r * 7 / 10}};
+                    Polygon(dc, t, 3);
+                }
+                SelectObject(dc, op2);
+                SelectObject(dc, ob2);
+                DeleteObject(sp);
+            }
+        return;
+    }
+    text(dc, padw(p->chip, name, sizeof name), x, y, disc ? h : w, h, DT_CENTER, INK);
 }
 
 /* Text wrapped into a box, centred on `mid`; returns its height. */
@@ -261,12 +391,12 @@ static int wrapped(HDC dc, const char *s, int x, int mid, int w, COLORREF c, int
 {
     RECT r;
     SetRect(&r, x, 0, x + w, 0);
-    DrawTextA(dc, s, -1, &r, DT_WORDBREAK | DT_NOPREFIX | DT_CALCRECT);
+    draw_utf8(dc, s, &r, DT_WORDBREAK | DT_NOPREFIX | DT_CALCRECT);
     if (draw) {
         int hgt = r.bottom;
         SetRect(&r, x, mid - hgt / 2, x + w, mid - hgt / 2 + hgt);
         SetTextColor(dc, c);
-        DrawTextA(dc, s, -1, &r, DT_WORDBREAK | DT_NOPREFIX);
+        draw_utf8(dc, s, &r, DT_WORDBREAK | DT_NOPREFIX);
     }
     return r.bottom;
 }
@@ -374,7 +504,8 @@ static void paint_corner(HDC dc, uint32_t *bits, int w, int h, int px0, int py0,
              DT_LEFT | DT_END_ELLIPSIS, INK);
         y += row;
     }
-    text(dc, "Hold Tab or RB+Back: every control", box.left + px / 2, y, bw - px, row,
+    text(dc, s_ps ? "Hold Tab or R1+Create: every control" : "Hold Tab or RB+Back: every control",
+         box.left + px / 2, y, bw - px, row,
          DT_LEFT | DT_END_ELLIPSIS, DIM);
     SelectObject(dc, old);
     DeleteObject(plain);
@@ -387,10 +518,11 @@ static int layer(HDC dc, uint32_t *bits, int w, int h)
     static int last_key = -1, last_w, last_h, last_px, last_pw, last_mode;
     const TlSbGuide *g = tl_sb_guide();
     char head[80], how[120];
-    int key, px, py, pw, ph, mode = 0;
+    int key, px, py, pw, ph, mode = 0, lamp = 0;
 
     head[0] = 0;
     how[0] = 0;
+    s_ps = pad_is_ps();
     if (g->hints && !g->card) {
         switch (g->step) {
         case TL_STEP_HATCH:
@@ -406,11 +538,11 @@ static int layer(HDC dc, uint32_t *bits, int w, int h)
             strcpy(how, "Pad: Start flips them all     Keyboard: 6 7 8 9 0, or Enter");
             break;
         case TL_STEP_START:
-            strcpy(head, "Press Start");
+            strcpy(head, s_ps ? "Press Options" : "Press Start");
             strcpy(how, "Pad: Start     Keyboard: Enter");
             break;
         case TL_STEP_ENGINE:
-            strcpy(head, "Start the engine: hold Start");
+            strcpy(head, s_ps ? "Start the engine: hold Options" : "Start the engine: hold Start");
             strcpy(how, "It fires when all five bars are past the marker. Pedals up.");
             break;
         case TL_STEP_SHIFT:
@@ -424,11 +556,20 @@ static int layer(HDC dc, uint32_t *bits, int w, int h)
             break;
         default:
             if (g->ask_lamp >= 0 && g->ask_lamp < 30) {
+                /* "key / pad": only the pad part renamed */
+                lamp = 1;
+                const char *lh = s_lamps[g->ask_lamp].how, *slash = strstr(lh, " / ");
+                char pad[64];
                 strcpy(head, s_lamps[g->ask_lamp].name);
-                strcpy(how, s_lamps[g->ask_lamp].how);
+                if (slash)
+                    snprintf(how, sizeof how, "%.*s / %s", (int)(slash - lh), lh, padw(slash + 3, pad, sizeof pad));
+                else
+                    strcpy(how, lh);
             }
             break;
         }
+        if (!lamp)
+            pad_hint(how, sizeof how);
     }
     /* The controls on screen: 1 beside the picture, 2 in a corner. */
     xbox_FramebufferPictureRect(w, h, &px, &py, &pw, &ph);
@@ -439,6 +580,7 @@ static int layer(HDC dc, uint32_t *bits, int w, int h)
         return 0;
     }
     key = g->card ? 1000000 + g->classic : g->step * 2 + g->classic + 100 * g->step * 100 + g->switches * 10000 + g->ask_lamp + 1;
+    key = key * 2 + s_ps;
     if (key == last_key && w == last_w && h == last_h && px == last_px && pw == last_pw && mode == last_mode)
         return 1;
     last_key = key;
@@ -457,7 +599,9 @@ static int layer(HDC dc, uint32_t *bits, int w, int h)
         char left[512] = "", right[512] = "";
         const char *nl = card->notes ? strchr(card->notes, '\n') : NULL;
         if (card->notes) {                  /* line 1 on the right, line 2 on the left */
-            snprintf(right, sizeof right, "%.*s", nl ? (int)(nl - card->notes) : (int)strlen(card->notes), card->notes);
+            char line[512], named[512];
+            snprintf(line, sizeof line, "%.*s", nl ? (int)(nl - card->notes) : (int)strlen(card->notes), card->notes);
+            snprintf(right, sizeof right, "%s", padw(line, named, sizeof named));
             if (nl)
                 snprintf(left, sizeof left, "%s", nl + 1);
         }

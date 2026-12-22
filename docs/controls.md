@@ -60,6 +60,10 @@ doesn't (widescreen, stretch, the pilot view). They follow Easy Pilot or
 classic. Settings > Controls > **Controls on screen** turns them off
 (`[controls] onscreen`).
 
+While a DualShock 4 or DualSense drives the game, these bars, the start-up
+prompts and the Tab card name its buttons instead: L2, R1, Create, Options and
+the cross, circle, square and triangle.
+
 ## The classic layout
 
 | Pad | Controller |
