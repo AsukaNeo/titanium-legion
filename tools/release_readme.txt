@@ -3,7 +3,7 @@ A recompilation of Steel Battalion for the original Xbox, running natively on
 Windows.
 https://github.com/AsukaNeo/titanium-legion
 
-This is a PRE-ALPHA PREVIEW of a port that is still in progress. The first
+This is an ALPHA of a port that is still in progress. The first
 mission plays on a normal pad, but expect problems, and expect things to change
 from one build to the next. Report them at
 https://github.com/AsukaNeo/titanium-legion/issues (describe what happened, and
@@ -51,17 +51,21 @@ AIMING
   acceleration.
 
 KNOWN PROBLEMS
-  - The map at the top of the cockpit draws in magenta and green instead of the
-    dim green radar display.
   - The frame rate is about 25-30 in the cockpit and can drop to the low 20s.
-  - Widescreen only stretches the picture.
   - With all 8 pilot slots full, or a blank pilot name, the screen dims and
     nothing says why.
+  - Only Mission 00 has really been played, by one person on one controller.
+    The original Steel Battalion controller isn't supported yet.
 
 SETTINGS AND SAVES
   - F10: settings, with Exit to Windows. F11 or Alt+Enter: windowed / full
     screen. F12: screenshot.
   - Renderer: Vulkan (the default) or Direct3D 11 on the GPU, or Software.
+  - Widescreen (Settings > Display): the cockpit is drawn wider, to 3:2, as far
+    as its model goes (a 16:9 screen keeps thin bars at the sides); menus and
+    films stay 4:3. Outside view: Wider shows more of the battlefield through
+    the windshield.
+  - PlayStation pads: the on-screen prompts name their buttons.
   - titaniumlegion.ini, next to the exe, holds the settings. Delete it to go
     back to the defaults.
   - Saved pilots are kept in the "saves" folder here.
