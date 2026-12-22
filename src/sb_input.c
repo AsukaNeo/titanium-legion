@@ -882,18 +882,20 @@ static int s_onscreen = 1;
 int tl_sb_onscreen(void) { return s_onscreen; }
 static void onscreen_set(int v) { s_onscreen = v != 0; }
 
-static const int s_fov_steps[] = { 0, 20, 40 };
-static const char *const s_fov_names[] = { "Standard", "Wider", "Widest" };
-static const char *const s_fov_values[] = { "0", "20", "40" };
-static int fov_get(void) { return s_outside_fov >= 40 ? 2 : s_outside_fov >= 20 ? 1 : 0; }
-static void fov_set(int v) { s_outside_fov = s_fov_steps[v < 0 ? 0 : v > 2 ? 2 : v]; }
+/* Only one wider step: 40% wider (tried as "Widest") made the game slip from
+ * 30 to as low as 4-10 a second, with no busy code to show for it. */
+static const int s_fov_steps[] = { 0, 20 };
+static const char *const s_fov_names[] = { "Standard", "Wider" };
+static const char *const s_fov_values[] = { "0", "20" };
+static int fov_get(void) { return s_outside_fov >= 20 ? 1 : 0; }
+static void fov_set(int v) { s_outside_fov = s_fov_steps[v > 0 ? 1 : 0]; }
 
 static const FbGameChoice s_fov_choice = {
     "Outside view", "View",
     "How much of the battlefield the windshield shows. Wider fits more in at the sides "
     "and above, with everything a little smaller. From the next sortie.",
     "view", "outside", "TL_OUTSIDE_VIEW",
-    3, s_fov_names, s_fov_values, 0, fov_get, fov_set
+    2, s_fov_names, s_fov_values, 0, fov_get, fov_set
 };
 
 static const FbGameChoice s_onscreen_choice = {

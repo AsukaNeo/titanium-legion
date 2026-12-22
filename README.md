@@ -173,7 +173,7 @@ Press **F10** at any time, or choose Settings on the title card:
   **Filter** used to scale the picture to your window
 - **Widescreen**: the cockpit drawn wider (3:2, as far as its model goes;
   a 16:9 screen keeps thin bars), menus and films at 4:3, and **Outside view**
-  (Standard, Wider or Widest) for more of the battlefield through the
+  (Standard or Wider) for more of the battlefield through the
   windshield, with or without widescreen
 - **Renderer**: Vulkan or Direct3D 11 on the GPU, or the console's way on the
   CPU. Vulkan is the default, and falls back to Direct3D 11 if it won't start
