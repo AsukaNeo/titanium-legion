@@ -184,7 +184,7 @@ index 0ea48b3..47d2d07 100644
  | `RECOMP_APU_MIXDOWN_ALL` | on | `0` limits the mixdown. | `apu_dsp.c` |
  | `RECOMP_APU_DSP_ACK` | auto | DSP doorbell acknowledgement: `auto` derives it, `0`/`off` disables, or a list of addresses. | `apu_dsp.c` |
 diff --git a/src/apu/apu_core.c b/src/apu/apu_core.c
-index e54497f..8036034 100644
+index e54497f..8640c31 100644
 --- a/src/apu/apu_core.c
 +++ b/src/apu/apu_core.c
 @@ -25,6 +25,9 @@
@@ -382,7 +382,7 @@ index e54497f..8036034 100644
      s_irq_next_ns = now + 5000000000ull;
  }
  
-@@ -1325,6 +1358,12 @@ static void *mcpx_apu_frame_thread(void *arg)
+@@ -1325,6 +1358,22 @@ static void *mcpx_apu_frame_thread(void *arg)
                          " pace waits may run late\n");
  #endif
      ApuFrameGap gap = { 0 };
@@ -392,10 +392,20 @@ index e54497f..8036034 100644
 +     * restarts the late schedule, and the APU ran ~10 % slow. */
 +    timeBeginPeriod(1);
 +#endif
++#ifdef _WIN32
++    /* At normal priority this thread loses its 0.67 ms frame deadline
++     * while the CPU rasteriser and the title's own threads run, the
++     * device queue runs dry, and the silence lands in streamed music as
++     * clicks (upstream #445). HIGHEST, not TIME_CRITICAL: it sleeps most
++     * of every frame and must not starve the guest. */
++    if (!SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST))
++        fprintf(stderr, "[APU] frame thread: HIGHEST priority refused;"
++                        " pace waits may run late\n");
++#endif
      qemu_mutex_lock(&d->lock);
  
      while (!qatomic_read(&d->exiting)) {
-@@ -1463,6 +1502,9 @@ static void *mcpx_apu_frame_thread(void *arg)
+@@ -1463,6 +1512,9 @@ static void *mcpx_apu_frame_thread(void *arg)
      }
  
      qemu_mutex_unlock(&d->lock);
@@ -4982,7 +4992,7 @@ index 2c61727..ed903c0 100644
 +    fprintf(stderr, "\n"); fflush(stderr);
 +}
 diff --git a/src/kernel/kernel_file.c b/src/kernel/kernel_file.c
-index 398ae5e..aa35c1b 100644
+index 398ae5e..0ed0d74 100644
 --- a/src/kernel/kernel_file.c
 +++ b/src/kernel/kernel_file.c
 @@ -203,9 +203,12 @@ static DWORD xbox_share_to_win32(ULONG Share)
@@ -5001,7 +5011,7 @@ index 398ae5e..aa35c1b 100644
  #define FATX_PENDING_MAX 64
  static HANDLE s_overwrite_pending[FATX_PENDING_MAX];
  static SRWLOCK s_overwrite_lock = SRWLOCK_INIT;
-@@ -404,13 +407,14 @@ NTSTATUS __stdcall xbox_NtCreateFile(
+@@ -404,13 +407,24 @@ NTSTATUS __stdcall xbox_NtCreateFile(
              cache_vol_mark(h);
      } else {
          DWORD access = xbox_access_to_win32(DesiredAccess);
@@ -5012,6 +5022,16 @@ index 398ae5e..aa35c1b 100644
 -        if ((CreateOptions & XBOX_FILE_NO_INTERMEDIATE_BUFFERING)
 -            && (access & (GENERIC_WRITE | GENERIC_ALL | FILE_WRITE_DATA | FILE_APPEND_DATA)))
 -            flags_and_attrs |= FILE_FLAG_NO_BUFFERING;
++        DWORD share = xbox_share_to_win32(ShareAccess);
++        /* A reader shares everything (upstream #434). The disc's file
++         * system does not check share access, so a title may reopen a file
++         * it is still reading with a share mode Windows refuses, and the
++         * open fails with a sharing violation the console never gave.
++         * Sharing costs a reader nothing; writers keep the mode they asked
++         * for. */
++        if (!(access & (GENERIC_WRITE | GENERIC_ALL | FILE_WRITE_DATA
++                        | FILE_APPEND_DATA | DELETE)))
++            share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
 +        /* XBOX_FILE_NO_INTERMEDIATE_BUFFERING is not passed on as
 +         * FILE_FLAG_NO_BUFFERING, for reads or writes. A title sizes its
 +         * unbuffered I/O for the Xbox's 512-byte sectors, and Windows then
@@ -5023,7 +5043,26 @@ index 398ae5e..aa35c1b 100644
          if (FileAttributes & XBOX_FILE_ATTRIBUTE_READONLY)
              flags_and_attrs |= FILE_ATTRIBUTE_READONLY;
          WIN32_FILE_ATTRIBUTE_DATA fad;
-@@ -534,10 +538,19 @@ NTSTATUS __stdcall xbox_NtWriteFile(
+@@ -423,7 +437,7 @@ NTSTATUS __stdcall xbox_NtCreateFile(
+                  && (fad.nFileSizeHigh || fad.nFileSizeLow);
+         h = INVALID_HANDLE_VALUE;
+         if (defer) {
+-            h = CreateFileW(win_path, access, xbox_share_to_win32(ShareAccess),
++            h = CreateFileW(win_path, access, share,
+                 NULL, OPEN_EXISTING, flags_and_attrs, NULL);
+             if (h != INVALID_HANDLE_VALUE)
+                 overwrite_take(h);          /* a stale mark; see below */
+@@ -433,8 +447,7 @@ NTSTATUS __stdcall xbox_NtCreateFile(
+                 XBOX_TRACE(XBOX_LOG_FILE, "NtCreateFile: overwrite of %S deferred", win_path);
+         }
+         if (h == INVALID_HANDLE_VALUE) {    /* not deferred, or it vanished */
+-            h = CreateFileW(win_path, access,
+-                xbox_share_to_win32(ShareAccess), NULL,
++            h = CreateFileW(win_path, access, share, NULL,
+                 xbox_disposition_to_win32(CreateDisposition), flags_and_attrs, NULL);
+             /* A HANDLE value is reused once closed, and a pending handle
+              * closed by DuplicateHandle(DUPLICATE_CLOSE_SOURCE) never went
+@@ -534,10 +547,19 @@ NTSTATUS __stdcall xbox_NtWriteFile(
      OVERLAPPED ov;
      (void)ApcRoutine; (void)ApcContext;
  
@@ -5044,7 +5083,7 @@ index 398ae5e..aa35c1b 100644
      if (ByteOffset && ByteOffset->QuadPart >= 0) {
          memset(&ov, 0, sizeof(ov));
          ov.Offset = ByteOffset->LowPart;
-@@ -546,6 +559,18 @@ NTSTATUS __stdcall xbox_NtWriteFile(
+@@ -546,6 +568,18 @@ NTSTATUS __stdcall xbox_NtWriteFile(
      } else {
          result = WriteFile(FileHandle, Buffer, Length, &bytes_written, NULL);
      }
