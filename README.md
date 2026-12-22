@@ -23,7 +23,7 @@
 <p align="center">
   <a href="https://github.com/AsukaNeo/titanium-legion/releases"><b>Preview builds</b></a>
   &nbsp;·&nbsp; <a href="#getting-started">Getting started</a>
-  &nbsp;·&nbsp; <a href="#settings">Settings</a>
+  &nbsp;·&nbsp; <a href="#controls-and-settings">Settings</a>
   &nbsp;·&nbsp; <a href="#if-something-goes-wrong">Troubleshooting</a>
   &nbsp;·&nbsp; <a href="https://github.com/AsukaNeo/titanium-legion/issues">Report a bug</a>
   &nbsp;·&nbsp; <a href="#more-ports">More ports</a>
@@ -132,63 +132,11 @@ Hold **Tab**, or press **RB+Back**, for a card of every control in the game.
 To play the original way, without the prompts, turn Easy Pilot off on the title
 card, in the settings or with **F7**.
 
-## Controls
+## Controls and settings
 
-| Pad | Easy Pilot |
-|---|---|
-| Left stick | Walk (the gears follow it), brake and reverse, turn |
-| Right stick | Aim; click: sight change |
-| RT / LT / LB | Main weapon / Lock on / Slide step |
-| A / X / B / Y | Sub weapon / Weapon con main / sub / Magazine change |
-| D-pad | Map zoom, sub monitor mode, main monitor zoom |
-| RB + A / B / X / Y | Chaff / Extinguisher / Night scope / Override |
-| Start | The next start-up step |
-| Back | Multi-monitor open-close |
+Any Xbox-style controller works, and so do the DualShock 4 and DualSense, with rumble. The keyboard works too.
 
-Aiming is tuned for a thumbstick rather than the original's flight-stick lever:
-small moves stay small, and holding the stick at its edge speeds the aim up for
-fast turns. Push up to aim up; the game's own flight-stick direction is one
-setting away.
-
-The keyboard works the rest of the cockpit panel: **H** hatch, **I** ignition,
-**6-0** the toggle switches, **1-5** comms, **Shift+Backspace** eject, and more.
-[docs/controls.md](docs/controls.md) has every control, the classic layout, and
-how to start the VT by hand.
-
-| Key | What it does |
-|---|---|
-| F10 | Settings menu |
-| Tab (hold) | The controls card |
-| F9 | Pilot view: the main monitor fills the window |
-| Alt+Enter or F11 | Windowed or fullscreen |
-| F12 | Screenshot |
-
-## Settings
-
-Press **F10** at any time, or choose Settings on the title card:
-
-- **Fullscreen**, **VSync**, **Scale** (fit, integer or stretch) and the
-  **Filter** used to scale the picture to your window
-- **Widescreen**: the cockpit drawn wider (3:2, as far as its model goes;
-  a 16:9 screen keeps thin bars), menus and films at 4:3, and **Outside view**
-  (Standard or Wider) for more of the battlefield through the
-  windshield, with or without widescreen
-- **Renderer**: Vulkan or Direct3D 11 on the GPU, or the console's way on the
-  CPU. Vulkan is the default, and falls back to Direct3D 11 if it won't start
-- **Render resolution**: up to 8x the Xbox's (5120x3840)
-- **Anisotropic filtering** up to 16x, **Sharpening**, **Anti-aliasing** (SMAA
-  or FXAA), **FSR 1** as the window filter, **HUD and menu upscaling** and
-  **Brightness**
-- **Frame generation** (on by default: the game runs at its own 30 a second and
-  the window shows made frames up to your display's refresh) and an **FPS
-  counter**
-- **Controls**: **Easy Pilot**, **Look up/down**, **Aim sensitivity**, **Aim
-  acceleration**, a **Controls reference** card, **Controls on screen**, **Rumble**, **stick dead zone**,
-  **square stick** and **PlayStation pads**
-- **Master volume**, **Take screenshot**, **Save settings**, **Exit to Windows**
-
-Settings that only take effect when the game starts offer a restart.
-Everything is saved to `titaniumlegion.ini` next to the exe.
+Press **F10** at any time for the settings menu. Everything is there, including the controls for your pad or keyboard, and it's saved in `titaniumlegion.ini` next to the game. **F11** switches between windowed and fullscreen, and **F12** takes a screenshot. **F9** switches to the pilot view, where the main monitor fills the window.
 
 ## If something goes wrong
 
