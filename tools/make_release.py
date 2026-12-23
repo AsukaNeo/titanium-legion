@@ -46,6 +46,11 @@ def allow_list(game_exe):
     return {
         "titanium_legion.exe": game_exe,
         "README.txt": None,                     # generated
+        # The Vulkan pipelines play needs, built in the background from the start so
+        # a first start hitches less: pipeline descriptions and our own generated
+        # SPIR-V, no game data (toolkit [pl2]). From a dev build's
+        # shadercache\vulkan.pipelist; copy a longer play's over it to grow it.
+        "vulkan.pipelist": os.path.join(ROOT, "assets", "vulkan.pipelist"),
         "titaniumlegion.ini": None,                # generated
         "licenses/TitaniumLegion-LICENSE.txt": os.path.join(ROOT, "LICENSE"),
         "licenses/TitaniumLegion-NOTICE.txt": os.path.join(ROOT, "NOTICE"),
