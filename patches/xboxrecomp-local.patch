@@ -2828,7 +2828,7 @@ index 1259d2e..1b172e6 100644
   * in templates/runtime/recomp_types.h for generated code. */
  void xbox_Cpuid(uint32_t leaf, uint32_t subleaf, uint32_t out[4]);
 diff --git a/src/kernel/kernel_bridge.c b/src/kernel/kernel_bridge.c
-index 2c61727..ed903c0 100644
+index 2c61727..924d0cc 100644
 --- a/src/kernel/kernel_bridge.c
 +++ b/src/kernel/kernel_bridge.c
 @@ -268,6 +268,38 @@ static void kernel_data_init(void)
@@ -4812,7 +4812,7 @@ index 2c61727..ed903c0 100644
              fprintf(stderr, "  [KERNEL] summary: %lld total calls, latest ordinal %u (slot %d) esp=0x%08X\n",
                      g_kernel_call_count, ordinal, slot, g_esp);
              /* And which ones, ranked. "Latest" names whatever the sample
-@@ -11175,6 +12226,151 @@ void xbox_kernel_set_ordinal_remap(const unsigned short *map, int count)
+@@ -11175,6 +12226,156 @@ void xbox_kernel_set_ordinal_remap(const unsigned short *map, int count)
      g_ordinal_remap_count = count;
  }
  
@@ -4825,7 +4825,7 @@ index 2c61727..ed903c0 100644
 +#ifdef _WIN32
 +#include <tlhelp32.h>
 +typedef struct { DWORD tid; ULONG64 r[8]; unsigned n; } sp1_ent;   /* [sp2] */
-+static sp1_ent sp1_h[512];
++static sp1_ent sp1_h[8192];
 +static int sp1_hn;
 +static unsigned sp1_lost;
 +
@@ -4852,7 +4852,12 @@ index 2c61727..ed903c0 100644
 +    int k, i, best;
 +    fprintf(stderr, "[SAMPLE] ---- %u samples, %d distinct, %u not kept ----\n",
 +            total, sp1_hn, sp1_lost);
-+    for (k = 0; k < 40; k++) {
++    static int top = -1;                         /* RECOMP_SAMPLE_TOP, default 40 */
++    if (top < 0) {
++        const char *e = getenv("RECOMP_SAMPLE_TOP");
++        top = e && *e ? atoi(e) : 40;
++    }
++    for (k = 0; k < top; k++) {
 +        best = -1;
 +        for (i = 0; i < sp1_hn; i++)
 +            if (sp1_h[i].n && (best < 0 || sp1_h[i].n > sp1_h[best].n))
@@ -4964,7 +4969,7 @@ index 2c61727..ed903c0 100644
  void xbox_kernel_bridge_init(void)
  {
      int i;
-@@ -11188,6 +12384,8 @@ void xbox_kernel_bridge_init(void)
+@@ -11188,6 +12389,8 @@ void xbox_kernel_bridge_init(void)
       * other thread. */
      xbox_DpcMarkGuestThread();
      guest_cpu_join();
@@ -4973,7 +4978,7 @@ index 2c61727..ed903c0 100644
      fprintf(stderr, "  Kernel thunk bridge: resolving %d entries at 0x%08X\n",
              g_thunk_table_count, g_thunk_table_base);
  
-@@ -11321,3 +12519,17 @@ void xbox_kernel_bridge_init(void)
+@@ -11321,3 +12524,17 @@ void xbox_kernel_bridge_init(void)
              KERNEL_VA_BASE, KERNEL_VA_BASE + (resolved - 1) * 4);
  
  }
@@ -17863,7 +17868,7 @@ index fa82d87..7ea15ac 100644
 +    return *(volatile uint32_t *)&s_gpu.flips;
 +}
 diff --git a/src/kernel/nv2a_pb_scan.c b/src/kernel/nv2a_pb_scan.c
-index a339477..33acf55 100644
+index a339477..f665fb4 100644
 --- a/src/kernel/nv2a_pb_scan.c
 +++ b/src/kernel/nv2a_pb_scan.c
 @@ -38,7 +38,9 @@ static int s_seen_count;
@@ -17876,7 +17881,15 @@ index a339477..33acf55 100644
  
  /* Executing is opt-in separately from surveying: a survey is read-only, while
   * the executor writes to guest memory. */
-@@ -208,6 +210,17 @@ void nv2a_pb_scan_report(void)
+@@ -63,6 +65,7 @@ static int s_scan_enabled = -1;
+ /* Clears the NV2A request bits (xbox_memory_layout.c); called every 256
+  * words while executing, so kickoffs are answered mid-walk. */
+ extern void xbox_Nv2aAckBusyBits(void);
++extern void xbox_Nv2aAckKick(void);
+ static uint32_t s_ack_tick;
+ 
+ /* Either switch, read once. The answer "not set" has to be cached as well as
+@@ -208,6 +211,17 @@ void nv2a_pb_scan_report(void)
  #define PB_PHYS_MASK 0x0FFFFFFCu
  #define PB_RAM_BYTES (64u * 1024u * 1024u)   /* XBOX_CONTIG_SIZE */
  
@@ -17894,7 +17907,7 @@ index a339477..33acf55 100644
  /* A jump or call outside RAM means the walk is reading data as commands. */
  /* The last command headers decoded, so a desync can be traced back to the
   * command that caused it. */
-@@ -229,7 +242,7 @@ static int pb_bad_target(uint32_t w, uint32_t at, uint32_t target, uint32_t put)
+@@ -229,7 +243,7 @@ static int pb_bad_target(uint32_t w, uint32_t at, uint32_t target, uint32_t put)
  {
      static unsigned total;
      unsigned k;
@@ -17903,7 +17916,7 @@ index a339477..33acf55 100644
          return 0;
      if (++total <= 16 || total % 100 == 0) {
          fprintf(stderr, "  [PB] bad target #%u 0x%08X from word 0x%08X at 0x%08X"
-@@ -305,7 +318,7 @@ static uint32_t exec_run(uint32_t subch, uint32_t method, int noninc, const uint
+@@ -305,7 +319,7 @@ static uint32_t exec_run(uint32_t subch, uint32_t method, int noninc, const uint
   * executor, up to PUT. */
  static void pb_consume(const uint8_t *mem, uint32_t put, uint32_t *words)
  {
@@ -17912,16 +17925,39 @@ index a339477..33acf55 100644
          uint32_t m = s_pend_noninc ? s_pend_method : s_pend_method + s_pend_i * 4;
          const uint32_t *p = (const uint32_t *)(mem + (0x80000000u | s_get));
          uint32_t param = *p, end = put > s_get && put < PB_RAM_BYTES ? put : PB_RAM_BYTES;
-@@ -375,7 +388,7 @@ void nv2a_pb_scan(uint32_t put_phys)
-         if (s_exec_enabled && (++s_ack_tick & 0xFFu) == 0)
-             xbox_Nv2aAckBusyBits();
+@@ -371,11 +385,27 @@ void nv2a_pb_scan(uint32_t put_phys)
+         }
+         at = s_get;
+ 
+-        /* Keep answering kickoffs while executing; see xbox_Nv2aAckBusyBits. */
+-        if (s_exec_enabled && (++s_ack_tick & 0xFFu) == 0)
+-            xbox_Nv2aAckBusyBits();
++        /* Keep answering kickoffs while executing; see xbox_Nv2aAckBusyBits.
++         * [pf2] The flush kick on every command, not every 256th: it is one
++         * read, and a title whose KickOff spins on it (Steel Battalion: half
++         * its game thread's time) waited a few hundred commands for each.
++         * Still only between commands, never in the middle of one.
++         * RECOMP_ACK_EVERY=256 goes back to the old cadence. */
++        if (s_exec_enabled) {
++            static int every = -1;
++            if (every < 0) {
++                const char *e = getenv("RECOMP_ACK_EVERY");
++                every = e && *e ? atoi(e) : 1;
++                if (every < 1) every = 1;
++            }
++            ++s_ack_tick;
++            if (every == 1 || s_ack_tick % (unsigned)every == 0)
++                xbox_Nv2aAckKick();
++            if ((s_ack_tick & 0xFFu) == 0)
++                xbox_Nv2aAckBusyBits();
++        }
  
 -        if (s_get >= PB_RAM_BYTES) {
 +        if (!pb_phys_ok(s_get)) {
              s_get = put, s_pend_left = 0;
              break;
          }
-@@ -503,6 +516,7 @@ int nv2a_pb_dma_walk(void)
+@@ -503,6 +533,7 @@ int nv2a_pb_dma_walk(void)
   * hold is only armed at the top level (nv2a_pb_exec.c). */
  static int s_in_call;
  int nv2a_pb_scan_in_call(void) { return s_in_call; }
@@ -17929,7 +17965,7 @@ index a339477..33acf55 100644
  
  static uint32_t pb_walk_segment(uint32_t va, uint32_t end_va, int in_call,
                                  uint32_t *jumps, uint32_t *unknown)
-@@ -522,6 +536,19 @@ static uint32_t pb_walk_segment(uint32_t va, uint32_t end_va, int in_call,
+@@ -522,6 +553,19 @@ static uint32_t pb_walk_segment(uint32_t va, uint32_t end_va, int in_call,
          if (end_va > window_end)
              end_va = window_end;
          w = *(const uint32_t *)(mem + va);
@@ -17949,7 +17985,7 @@ index a339477..33acf55 100644
          va += 4;
          words++;
  
-@@ -529,8 +556,11 @@ static uint32_t pb_walk_segment(uint32_t va, uint32_t end_va, int in_call,
+@@ -529,8 +573,11 @@ static uint32_t pb_walk_segment(uint32_t va, uint32_t end_va, int in_call,
              uint32_t target = (w & 3u) == 1u ? (w & 0xFFFFFFFCu)
                                               : (w & 0x1FFFFFFCu);
              (*jumps)++;
@@ -17963,7 +17999,7 @@ index a339477..33acf55 100644
              va = 0x80000000u | (target & 0x0FFFFFFFu);
              end_va = va + 0x400000u;
              continue;
-@@ -543,6 +573,19 @@ static uint32_t pb_walk_segment(uint32_t va, uint32_t end_va, int in_call,
+@@ -543,6 +590,19 @@ static uint32_t pb_walk_segment(uint32_t va, uint32_t end_va, int in_call,
          if ((w & 3u) == 2u) {                    /* CALL */
              if (!in_call) {
                  uint32_t sub = 0x80000000u | ((w & 0xFFFFFFFCu) & 0x0FFFFFFFu);
@@ -17983,7 +18019,7 @@ index a339477..33acf55 100644
                  s_tot_calls++;
                  s_in_call = 1;
                  words += pb_walk_segment(sub, sub + 0x400000u, 1, jumps, unknown);
-@@ -558,12 +601,16 @@ static uint32_t pb_walk_segment(uint32_t va, uint32_t end_va, int in_call,
+@@ -558,12 +618,16 @@ static uint32_t pb_walk_segment(uint32_t va, uint32_t end_va, int in_call,
  
              for (uint32_t i = 0; i < count && va < end_va; i++) {
                  uint32_t m = noninc ? method : method + i * 4;
@@ -18001,7 +18037,7 @@ index a339477..33acf55 100644
                      if (s_exec_enabled)
                          exec_word(subch, m, *(const uint32_t *)(mem + va));
                  }
-@@ -587,6 +634,11 @@ void nv2a_pb_scan_segment(uint32_t start_va, uint32_t end_va)
+@@ -587,6 +651,11 @@ void nv2a_pb_scan_segment(uint32_t start_va, uint32_t end_va)
      if (end_va - start_va > 0x400000u)        /* a sane single-frame bound */
          end_va = start_va + 0x400000u;
  
@@ -18013,7 +18049,7 @@ index a339477..33acf55 100644
      if (s_exec_enabled) {
          extern void nv2a_pb_exec_walk_begin(void);
          nv2a_pb_exec_walk_begin();      /* the flip hold's vblank */
-@@ -599,6 +651,27 @@ void nv2a_pb_scan_segment(uint32_t start_va, uint32_t end_va)
+@@ -599,6 +668,27 @@ void nv2a_pb_scan_segment(uint32_t start_va, uint32_t end_va)
      s_tot_segments++;
  }
  

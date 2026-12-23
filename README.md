@@ -65,7 +65,6 @@ the next sortie: walking, aiming, the weapons, movies and the dialogue boxes.
 ### In progress and known issues
 
 - The frame rate is about 25-30 in the cockpit, dipping into the low 20s
-- With all 8 pilot slots full, or a blank pilot name, the screen dims and nothing says why
 - Only Mission 00 has really been played
 - Hand-tested by one person on one controller
 - The original Steel Battalion controller isn't supported yet
@@ -141,8 +140,9 @@ to turn it off. You can always [build it yourself](#building-it-yourself).
 **"Not the supported version".** Only the North American release works,
 because Titanium Legion is built from that exact program.
 
-**The screen dims at pilot entry and nothing happens.** All 8 pilot slots are
-full, or the pilot has no name. Delete a pilot (DELETE PILOT), or give it a name.
+**"The number of pilots you can enlist has exceeded the limit".** All 8 pilot
+slots are full: choose DELETE PILOT first. If COMPLETE does nothing on the name
+screen, the name is empty; pick at least one letter.
 
 **The start-up won't go on.** Make sure the prompt is showing (F8 turns it back
 on) and press Start once a step; at the diagnostics bars, hold it.

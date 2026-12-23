@@ -31,7 +31,9 @@ EASY PILOT (on by default)
      or d-pad moves, A or Start accepts, X goes back.
   3. New pilot: pick each letter and accept it, go down to COMPLETE, then accept
      the birth date and YES, and pick the mission. The pilot is only saved once
-     you pick the mission.
+     you pick the mission. With all 8 slots taken the game asks you to delete
+     one first (DELETE PILOT), and COMPLETE does nothing until the name has
+     at least one letter.
   4. Press Start to skip the intro movie.
   5. In the cockpit, follow the prompt and press Start for each step.
   6. When the five diagnostics bars rise and fall, HOLD Start until the engine
@@ -52,8 +54,6 @@ AIMING
 
 KNOWN PROBLEMS
   - The frame rate is about 25-30 in the cockpit and can drop to the low 20s.
-  - With all 8 pilot slots full, or a blank pilot name, the screen dims and
-    nothing says why.
   - Only Mission 00 has really been played, by one person on one controller.
     The original Steel Battalion controller isn't supported yet.
 
