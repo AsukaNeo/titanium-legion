@@ -165,6 +165,12 @@ static void tl_default_env(void)
         { "RECOMP_POFS",            "1" },
         /* The game draws 30 a second in a mission. F10 turns this off. */
         { "RECOMP_FRAME_GEN_DEFAULT", "motion" },
+        /* D3D's fence word comes from the title's own semaphore releases
+         * (what the walk has really executed), so the flush kick can be
+         * answered the moment it is made instead of between commands: the
+         * game thread spent half its time in the cockpit spinning on it. */
+        { "RECOMP_FENCE_SEM",       "1" },
+        { "RECOMP_KICK_TRAP",       "1" },
     };
     size_t i;
     for (i = 0; i < sizeof defaults / sizeof defaults[0]; i++)

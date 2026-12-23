@@ -6798,10 +6798,10 @@ index 0000000..16c3a96
 +#endif
 diff --git a/src/kernel/nv2a_gpu_d3d11.cpp b/src/kernel/nv2a_gpu_d3d11.cpp
 new file mode 100644
-index 0000000..430282e
+index 0000000..16907be
 --- /dev/null
 +++ b/src/kernel/nv2a_gpu_d3d11.cpp
-@@ -0,0 +1,4691 @@
+@@ -0,0 +1,4698 @@
 +#include "nv2a_gpu.h"
 +#include <d3d11.h>
 +#include <d3d11_1.h>
@@ -10016,8 +10016,15 @@ index 0000000..430282e
 +     * noise target (pitch 832, so 166400 bytes) sits 0x28000 bytes below the
 +     * main monitor's 512x512 target, so its last three rows overlap the
 +     * target it is drawn into. Refusing it sent the whole monitor composite
-+     * to the CPU, which read the view's stale guest memory: grey static. */
-+    bool tail_only = begin < destination_begin && end <= destination_begin + (size_t)destination.pitch * 8;
++     * to the CPU, which read the view's stale guest memory: grey static.
++     *
++     * [ta1] The same texture's tail can also land on a small target placed
++     * there instead (16x16, pitch 64: its 2560 overlapping bytes are all of
++     * that target and more), so the allowance is also a few of the
++     * texture's own rows. */
++    size_t tail_bytes = (size_t)destination.pitch * 8;
++    if ((size_t)binding.pitch * 4 > tail_bytes) tail_bytes = (size_t)binding.pitch * 4;
++    bool tail_only = begin < destination_begin && end <= destination_begin + tail_bytes;
 +    if (begin < destination_end && end > destination_begin && !tail_only) {
 +        /* Same surface as the render target (back-buffer feedback). Sample a
 +         * snapshot of it instead of the illegal SRV+RTV bind. Only the exact
@@ -12094,7 +12101,7 @@ index 0000000..b5ae42b
 +#endif
 \ No newline at end of file
 diff --git a/src/kernel/nv2a_pb_exec.c b/src/kernel/nv2a_pb_exec.c
-index fa82d87..7ea15ac 100644
+index fa82d87..bb7c9cb 100644
 --- a/src/kernel/nv2a_pb_exec.c
 +++ b/src/kernel/nv2a_pb_exec.c
 @@ -32,12 +32,6 @@
@@ -14897,21 +14904,13 @@ index fa82d87..7ea15ac 100644
          break;
      case NV_PRIM_TRIANGLE_FAN:
      case NV_PRIM_POLYGON:
-@@ -3739,21 +3831,1747 @@ static void raster_batch_program(void)
-             raster_xf_clipped(&s_xf[i], &s_xf[i+1], &s_xf[i+2]);
-             raster_xf_clipped(&s_xf[i], &s_xf[i+2], &s_xf[i+3]);
+@@ -3745,15 +3837,1741 @@ static void raster_batch_program(void)
+             raster_xf_clipped(&s_xf[i], &s_xf[i+1], &s_xf[i+3]);
+             raster_xf_clipped(&s_xf[i], &s_xf[i+3], &s_xf[i+2]);
          }
 -        break;
--    case NV_PRIM_QUAD_STRIP:
--        for (i = 0; i + 3 < n; i += 2) {
--            raster_xf_clipped(&s_xf[i], &s_xf[i+1], &s_xf[i+3]);
--            raster_xf_clipped(&s_xf[i], &s_xf[i+3], &s_xf[i+2]);
-+        break;
-+    case NV_PRIM_QUAD_STRIP:
-+        for (i = 0; i + 3 < n; i += 2) {
-+            raster_xf_clipped(&s_xf[i], &s_xf[i+1], &s_xf[i+3]);
-+            raster_xf_clipped(&s_xf[i], &s_xf[i+3], &s_xf[i+2]);
-+        }
+-    default:
+-        break;
 +        break;
 +    case NV_PRIM_POINTS:                                   /* [gx2] */
 +        note_line_batch("xf-points", n);
@@ -16547,15 +16546,8 @@ index fa82d87..7ea15ac 100644
 +            fprintf(stderr, "[GPU-D3D11] frame times: mean %.2f ms, sd %.3f, min %.2f, max %.2f,"
 +                            " %u long\n", m, v > 0 ? sqrt(v) : 0.0, mn, mx, over);
 +            sum = sq = mx = 0; mn = 1e9; n = over = 0;
-         }
--        break;
--    default:
--        break;
-     }
--    /* The batch's triangles, all at once (see xf_queue_push). */
--    xf_queue_flush();
--    if (backend_draws())
--        backend_flush(!s_xf_no_tex);
++        }
++    }
 +    if (++calls == 600) {
 +        fprintf(stderr, "[GPU-D3D11] D3D flips: 600 in %.2f s (interval %u)\n",
 +                (double)(now.QuadPart - c0.QuadPart) / (double)freq.QuadPart, s_swap_interval);
@@ -16646,7 +16638,11 @@ index fa82d87..7ea15ac 100644
 +        static unsigned reports;                  /* the long form, now and then */
 +        if (reports++ % 10 == 0)
 +            nv2a_gpu_report();
-+    }
+     }
+-    /* The batch's triangles, all at once (see xf_queue_push). */
+-    xf_queue_flush();
+-    if (backend_draws())
+-        backend_flush(!s_xf_no_tex);
  }
 +#else
 +static int gpu_backend_on(void) { return 0; }
@@ -17164,7 +17160,7 @@ index fa82d87..7ea15ac 100644
          t->addr_u =  param        & 0xF;
          t->addr_v = (param >>  8) & 0xF;
          break;
-@@ -4345,176 +6514,28 @@ static void tex_stage_method(uint32_t method, uint32_t param)
+@@ -4345,186 +6514,60 @@ static void tex_stage_method(uint32_t method, uint32_t param)
      case 0x1B14:                                  /* SET_TEXTURE_FILTER */
          t->filter = param;
          break;
@@ -17352,7 +17348,30 @@ index fa82d87..7ea15ac 100644
      /* BACK_END_WRITE_SEMAPHORE_RELEASE. The title's pointer already names the
       * semaphore word; SET_SEMAPHORE_OFFSET is not added (in X-Men Legends it
       * held 0xFF000000 at times, which put the write outside guest memory). */
-@@ -4523,8 +6544,8 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
++    if (subch == 0 && method == 0x1D70 && !s_sem_va) {     /* [fs1] */
++        /* RECOMP_FENCE_SEM=1: a project's mirrored fence word (see
++         * xbox_Nv2aMirrorFence) is written from the title's own semaphore
++         * releases instead, as the GPU writes it: completion as far as the
++         * walk has executed, not "everything submitted". */
++        static int sem = -1;
++        static unsigned logged;
++        if (sem < 0) { const char *e = getenv("RECOMP_FENCE_SEM"); sem = e && *e == '1'; }
++        if (sem) {
++            uint32_t va = xbox_Nv2aFenceWordVa();
++            if (va) {
++                extern void xbox_Nv2aMirrorFenceOff(void);
++                uint8_t *mem = (uint8_t *)xbox_GetMemoryOffset();
++                if (logged++ < 1)
++                    fprintf(stderr, "[FENCE] by the title's semaphore releases at %08X"
++                            " (word %08X, release %08X)\n", va,
++                            *(volatile uint32_t *)(mem + va), param);
++                xbox_Nv2aMirrorFenceOff();
++                s_sem_va = va;
++            }
++        }
++    }
+     if (subch == 0 && method == 0x1D70 && s_sem_va) {
+         uint8_t *mem = (uint8_t *)xbox_GetMemoryOffset();
          *(volatile uint32_t *)(mem + s_sem_va) = param;
          return;
      }
@@ -17363,7 +17382,7 @@ index fa82d87..7ea15ac 100644
          s_gpu.aa_sx = s_gpu.aa_sy = 1.0f;
          /* Stencil state as the hardware resets it: GL_ALWAYS, masks 0xFF,
           * GL_KEEP, until the title says otherwise. */
-@@ -4544,8 +6565,12 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
+@@ -4544,8 +6587,12 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
          s_reg[(method & 0x1FFCu) / 4] = param;
      /* Bring-up: the first parameters each surface method carries. A wrong
       * pitch or clip is indistinguishable from a method never arriving unless
@@ -17378,7 +17397,7 @@ index fa82d87..7ea15ac 100644
          static int shown[8];
          int slot = -1;
          switch (method) {
-@@ -4563,6 +6588,15 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
+@@ -4563,6 +6610,15 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
                      subch, method, param);
      }
  
@@ -17394,7 +17413,7 @@ index fa82d87..7ea15ac 100644
      if (s_ftrace == 2) {
          /* RECOMP_FRAME_TRACE_METHODS: every method of the traced frame,
           * less the bulk (vertex data, program and constant uploads). */
-@@ -4619,6 +6653,31 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
+@@ -4619,6 +6675,31 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
          *r = param;
          return;
      }
@@ -17426,7 +17445,7 @@ index fa82d87..7ea15ac 100644
      if (subch != 0) {                      /* 3D class lives on subchannel 0 */
          note_unhandled(method, param);
          return;
-@@ -4635,14 +6694,27 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
+@@ -4635,14 +6716,27 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
      case NV097_SET_SURFACE_FORMAT:
          s_gpu.format = param;
          surface_apply_clip();
@@ -17462,7 +17481,7 @@ index fa82d87..7ea15ac 100644
          break;
      case NV097_SET_SURFACE_PITCH:
          s_gpu.pitch = param & 0xFFFF;      /* colour pitch; zeta is the top half */
-@@ -4654,6 +6726,7 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
+@@ -4654,6 +6748,7 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
          break;
      case NV097_SET_COLOR_CLEAR_VALUE:
          s_gpu.clear_color = param;
@@ -17470,7 +17489,7 @@ index fa82d87..7ea15ac 100644
          break;
      case NV097_SET_BLEND_ENABLE:
          s_gpu.blend_enable = param;
-@@ -4687,7 +6760,9 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
+@@ -4687,7 +6782,9 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
      case 0x09C0: memcpy(&s_gpu.fog_param[0], &param, 4); break;
      case 0x09C4: memcpy(&s_gpu.fog_param[1], &param, 4); break;
      case 0x17C8:                                  /* CLEAR_REPORT_VALUE */
@@ -17480,7 +17499,7 @@ index fa82d87..7ea15ac 100644
          break;
      case 0x17CC:                                  /* SET_ZPASS_PIXEL_COUNT_ENABLE */
          s_gpu.zpass_enable = param;
-@@ -4703,9 +6778,39 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
+@@ -4703,9 +6800,39 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
          uint8_t *mem = (uint8_t *)xbox_GetMemoryOffset();
          uint32_t at = dma_resolve(param & 0x00FFFFFFu);
          uint64_t stamp = (uint64_t)s_gpu.reports++ * 1000u;
@@ -17523,7 +17542,7 @@ index fa82d87..7ea15ac 100644
          break;
      }
      case NV097_SET_BLEND_COLOR:
-@@ -4722,7 +6827,36 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
+@@ -4722,7 +6849,36 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
              fprintf(stderr, "[FTRACE] clear %X surf %08X %ux%u colour %08X%c",
                      param, s_gpu.color_offset, s_gpu.clip_w, s_gpu.clip_h,
                      s_gpu.clear_color, 10);
@@ -17560,7 +17579,7 @@ index fa82d87..7ea15ac 100644
          if (param & 0x01)                         /* Z */
              zbuf_clear();
          break;
-@@ -4737,6 +6871,7 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
+@@ -4737,6 +6893,7 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
              /* Three ways a batch can have arrived, and only one is in use at
               * a time: vertices completed by SET_VERTEX4F, a payload written
               * with INLINE_ARRAY, or indices into the title's own arrays. */
@@ -17568,7 +17587,7 @@ index fa82d87..7ea15ac 100644
              if (s_gpu.imm_count)
                  draw_immediate();
              else if (s_gpu.inline_count)
-@@ -4778,6 +6913,11 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
+@@ -4778,6 +6935,11 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
  
      case NV097_ARRAY_ELEMENT16:
          /* Two 16-bit indices per parameter word. */
@@ -17580,7 +17599,7 @@ index fa82d87..7ea15ac 100644
          if (s_gpu.prim && s_gpu.idx_count + 2 <= NV_MAX_INDICES) {
              s_gpu.idx[s_gpu.idx_count++] = (uint16_t)(param & 0xFFFF);
              s_gpu.idx[s_gpu.idx_count++] = (uint16_t)(param >> 16);
-@@ -4788,25 +6928,6 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
+@@ -4788,25 +6950,6 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
          if (s_gpu.prim && s_gpu.idx_count < NV_MAX_INDICES)
              s_gpu.idx[s_gpu.idx_count++] = param;
          break;
@@ -17606,7 +17625,7 @@ index fa82d87..7ea15ac 100644
  
      case NV097_SET_FLIP_READ:
          if (s_ftrace == 2)
-@@ -4829,31 +6950,43 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
+@@ -4829,31 +6972,43 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
                           ? (s_gpu.flip_write + 1) % s_gpu.flip_modulo
                           : s_gpu.flip_write + 1;
          s_gpu.flips++;
@@ -17666,7 +17685,7 @@ index fa82d87..7ea15ac 100644
          /* Hand the window a copy of the frame just finished.
           *
           * The buffer the title has finished is the one the last batch drew
-@@ -4875,6 +7008,8 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
+@@ -4875,6 +7030,8 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
              uint32_t pitch = s_gpu.drawn_offset ? s_gpu.drawn_pitch
                                                  : s_gpu.pitch;
              if (done) {
@@ -17675,7 +17694,7 @@ index fa82d87..7ea15ac 100644
                  xbox_FramebufferWindowSet(dma_resolve(done), pitch);
                  xbox_FramebufferWindowSetAA(s_gpu.aa_sy > 1.5f ? 2 : 1);
                  xbox_FramebufferWindowPresent(dma_resolve(done), pitch);
-@@ -4904,8 +7039,11 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
+@@ -4904,8 +7061,11 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
          s_gpu.drawn_stale = 1;
          if (s_backend && s_backend->flip)
              s_backend->flip();
@@ -17688,7 +17707,7 @@ index fa82d87..7ea15ac 100644
              static unsigned n;
              if (n++ < 8) {
                  fprintf(stderr, "  [GPU] flip %u: read=%u write=%u\n",
-@@ -4913,21 +7051,8 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
+@@ -4913,21 +7073,8 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
                  fflush(stderr);
              }
          }
@@ -17711,7 +17730,7 @@ index fa82d87..7ea15ac 100644
  
      /* Vertex programs and their constants: forwarded as they arrive. */
      case 0x1E94:                                  /* TRANSFORM_EXECUTION_MODE */
-@@ -4953,6 +7078,11 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
+@@ -4953,6 +7100,11 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
      case 0x06A0: case 0x06A4: case 0x06A8: case 0x06AC:
      case 0x06B0: case 0x06B4: case 0x06B8: case 0x06BC:
          memcpy(&s_gpu.composite[(method - 0x0680) / 4], &param, 4);
@@ -17723,7 +17742,7 @@ index fa82d87..7ea15ac 100644
          s_gpu.composite_set = 1;
          break;
  
-@@ -4961,15 +7091,10 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
+@@ -4961,15 +7113,10 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
      case 0x0354: s_gpu.depth_func = param; break; /* DEPTH_FUNC */
      case 0x035C: s_gpu.depth_mask = param; break; /* DEPTH_MASK */
      case 0x0214: s_gpu.zeta_offset = param; break;/* SURFACE_ZETA_OFFSET */
@@ -17741,7 +17760,7 @@ index fa82d87..7ea15ac 100644
  
      default:
          if (method >= 0x0260 && method < 0x0280) {         /* ALPHA_ICW(i) */
-@@ -5001,25 +7126,60 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
+@@ -5001,25 +7148,60 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
           * them -- so they are constants that happen to arrive by method.
           * Dropped, every vertex program put its whole batch at the origin:
           * no 3D anywhere, and a black car on the garage screen. */
@@ -17815,7 +17834,7 @@ index fa82d87..7ea15ac 100644
              break;
          }
          if (method >= 0x0B00 && method < 0x0B80) {    /* TRANSFORM_PROGRAM(i) */
-@@ -5236,7 +7396,7 @@ void nv2a_pb_exec_report(void)
+@@ -5236,7 +7418,7 @@ void nv2a_pb_exec_report(void)
          last_flips = s_gpu.flips;
          last_ms = now;
      }
@@ -17824,7 +17843,7 @@ index fa82d87..7ea15ac 100644
      fprintf(stderr, "[GPU] surface 0x%08X pitch %u clip %ux%u+%u+%u"
                      " clears %u | %u unhandled methods (%d distinct)\n",
              s_gpu.color_offset, s_gpu.pitch, s_gpu.clip_w, s_gpu.clip_h,
-@@ -5352,3 +7512,42 @@ void nv2a_pb_exec_report(void)
+@@ -5352,3 +7534,42 @@ void nv2a_pb_exec_report(void)
          s_unhandled_slot[(s_unhandled[i].method & 0x1FFC) / 4] = (uint16_t)(i + 1);
      fflush(stderr);
  }
@@ -23471,7 +23490,7 @@ index 0000000..635ef6d
 +#endif /* XR_VK_DYNAMIC */
 +#endif /* RECOMP_VK_DYN_H */
 diff --git a/src/kernel/xbox_memory_layout.c b/src/kernel/xbox_memory_layout.c
-index 36739a1..bc80678 100644
+index 36739a1..8afead8 100644
 --- a/src/kernel/xbox_memory_layout.c
 +++ b/src/kernel/xbox_memory_layout.c
 @@ -74,6 +74,17 @@ static HANDLE g_mapping_handle = NULL;
@@ -23639,7 +23658,23 @@ index 36739a1..bc80678 100644
  }
  
  /* Guest VA of the title's GPU fence word, found through the first registered
-@@ -1323,11 +1338,79 @@ static void fence_mirrors_tick(void)
+@@ -1295,8 +1310,15 @@ uint32_t xbox_Nv2aFenceWordVa(void)
+     return 0;
+ }
+ 
++/* [fs1] The executor writes the word from the title's semaphore releases
++ * (RECOMP_FENCE_SEM): the mirror stops. */
++static volatile LONG s_fence_mirror_off;
++void xbox_Nv2aMirrorFenceOff(void) { InterlockedExchange(&s_fence_mirror_off, 1); }
++
+ static void fence_mirrors_tick(void)
+ {
++    if (s_fence_mirror_off)
++        return;
+     for (int i = 0; i < g_fence_mirror_count; i++) {
+         uint32_t dev, get_ptr;
+ 
+@@ -1323,11 +1345,83 @@ static void fence_mirrors_tick(void)
      }
  }
  
@@ -23669,6 +23704,8 @@ index 36739a1..bc80678 100644
 +
 +static void fence_sample(void)
 +{
++    if (s_fence_mirror_off)
++        return;
 +    int i;
 +    for (i = 0; i < g_fence_mirror_count; i++) {
 +        uint32_t put;
@@ -23680,6 +23717,8 @@ index 36739a1..bc80678 100644
 +
 +static void fence_commit(void)
 +{
++    if (s_fence_mirror_off)
++        return;
 +    int i;
 +    for (i = 0; i < g_fence_mirror_count; i++) {
 +        uint32_t put;
@@ -23723,7 +23762,7 @@ index 36739a1..bc80678 100644
  
  /* The display framebuffer, as reported by AvSetDisplayMode. Checksummed once a
   * second so a run can answer the only question that matters before building a
-@@ -1408,67 +1491,97 @@ static volatile LONG g_pgraph_trap_on = -1;   /* -1 until the first raise */
+@@ -1408,67 +1502,97 @@ static volatile LONG g_pgraph_trap_on = -1;   /* -1 until the first raise */
   * and a level load, thousands of kickoffs long, looked frozen. Clearing them
   * from inside the walk answers the kickoff within a few hundred commands,
   * without a thread of its own spinning on a host core. */
@@ -23870,7 +23909,7 @@ index 36739a1..bc80678 100644
  }
  
  /* One word of the NV2A register file (offset from the register base), or NULL
-@@ -1681,7 +1794,7 @@ int xbox_Nv2aPgraphWaitAck(uint32_t timeout_ms)
+@@ -1681,7 +1805,7 @@ int xbox_Nv2aPgraphWaitAck(uint32_t timeout_ms)
                  break;
              /* Asked again every 2 ms, as below. */
              if (!raised || now - raised >= 2000000u) {
@@ -23879,7 +23918,7 @@ index 36739a1..bc80678 100644
                  xbox_Nv2aRaiseGpuIrq();
                  raised = now;
              }
-@@ -1696,7 +1809,7 @@ int xbox_Nv2aPgraphWaitAck(uint32_t timeout_ms)
+@@ -1696,7 +1820,7 @@ int xbox_Nv2aPgraphWaitAck(uint32_t timeout_ms)
              return 1;
          /* This is the walker's thread, which answers D3D's kickoffs
           * between commands; a title kicking off meanwhile waits on it. */
@@ -23888,7 +23927,7 @@ index 36739a1..bc80678 100644
          xbox_Nv2aRaiseGpuIrq();
          if (WaitForSingleObject(g_pgraph_acked, 2) == WAIT_OBJECT_0)
              return 1;
-@@ -1728,20 +1841,7 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
+@@ -1728,20 +1852,7 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
  {
      volatile uint32_t *regs = (volatile uint32_t *)param;
      while (!InterlockedCompareExchange(&g_nv2a_ack_stop, 0, 0)) {
@@ -23910,7 +23949,7 @@ index 36739a1..bc80678 100644
          for (size_t i = 0; i < sizeof(NV2A_IDLE) / sizeof(NV2A_IDLE[0]); i++) {
              volatile uint32_t *r =
                  (volatile uint32_t *)((char *)regs + NV2A_IDLE[i].offset);
-@@ -1762,12 +1862,27 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
+@@ -1762,12 +1873,27 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
           *
           * The advance now happens after the scan, further down, which is
           * also the only ordering that gives the title real back-pressure. */
@@ -23939,7 +23978,7 @@ index 36739a1..bc80678 100644
  
          /* Which framebuffer the display would be scanning out.
           *
-@@ -1790,8 +1905,9 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
+@@ -1790,8 +1916,9 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
              static uint32_t get_written = 0xFFFFFFFFu;  /* GET as we last left it */
              DWORD now_ms = GetTickCount();
              uint32_t put = *(volatile uint32_t *)((char *)regs + NV2A_USER_DMA_PUT);
@@ -23951,7 +23990,7 @@ index 36739a1..bc80678 100644
                  /* Survey the segment the title just submitted, once. */
                  {
                      extern void nv2a_pb_scan(uint32_t);
-@@ -1836,19 +1952,55 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
+@@ -1836,19 +1963,55 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
                           * wrap, not a rewind: the scan follows the JUMP the
                           * title left at the wrap. Without one, the ring is
                           * taken to start at the lowest PUT seen. */
@@ -24016,7 +24055,7 @@ index 36739a1..bc80678 100644
                          }
                      }
                      /* Periodic, because what the title submits at init is not
-@@ -1878,6 +2030,8 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
+@@ -1878,6 +2041,8 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
                      get_written = put;
                  }
                  last_put = put; last_put_ms = now_ms;
@@ -24025,7 +24064,7 @@ index 36739a1..bc80678 100644
                  /* GET as well as PUT. A title that stops submitting has either
                   * finished or is spinning on the GPU catching up, and only GET
                   * tells those apart -- D3D waits for GET to reach PUT before it
-@@ -1887,7 +2041,11 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
+@@ -1887,7 +2052,11 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
                   * in its device struct rather than assuming 0xFD800000, and
                   * mirroring the wrong block leaves it spinning on a GET that
                   * never moves. */
@@ -24038,7 +24077,7 @@ index 36739a1..bc80678 100644
                      uint32_t g = *(volatile uint32_t *)
                                   ((char *)regs + NV2A_USER_DMA_GET);
                      fprintf(stderr, "  [NV2A] DMA_PUT = 0x%08X  DMA_GET = "
-@@ -1924,6 +2082,8 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
+@@ -1924,6 +2093,8 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
          *(volatile uint32_t *)((uintptr_t)(XBOX_KERNEL_DATA_BASE + KDATA_TICK_COUNT)
                                 + g_memory_offset) = GetTickCount();
  
@@ -24047,7 +24086,7 @@ index 36739a1..bc80678 100644
          Sleep(0);  /* yield; the waiter is spinning on another core */
      }
      return 0;
-@@ -2003,6 +2163,17 @@ extern volatile uint32_t g_icall_trace_idx;
+@@ -2003,6 +2174,17 @@ extern volatile uint32_t g_icall_trace_idx;
  void recomp_abi_violation_log(uint32_t va, uint32_t ebx0, uint32_t esi0,
                                uint32_t edi0, uint32_t esp0)
  {
@@ -24065,7 +24104,7 @@ index 36739a1..bc80678 100644
      enum { SLOTS = 32 };
      static uint32_t seen[SLOTS];
      static uint64_t hits[SLOTS];
-@@ -2718,6 +2889,17 @@ static DWORD WINAPI xbox_watchdog_thread(LPVOID unused)
+@@ -2718,6 +2900,17 @@ static DWORD WINAPI xbox_watchdog_thread(LPVOID unused)
                  WD_NV2A(NV2A_PFIFO_DMA_PUT), WD_NV2A(NV2A_PFIFO_DMA_GET),
                  WD_NV2A(NV2A_PFIFO_REF), WD_NV2A(NV2A_PFIFO_DMA_SUBROUTINE));
  #undef WD_NV2A
@@ -24083,7 +24122,7 @@ index 36739a1..bc80678 100644
      }
  
      for (i = 0; i < 400 && esp; i++) {
-@@ -2745,11 +2927,15 @@ static DWORD WINAPI xbox_watchdog_thread(LPVOID unused)
+@@ -2745,11 +2938,15 @@ static DWORD WINAPI xbox_watchdog_thread(LPVOID unused)
      return 0;
  }
  
@@ -24099,7 +24138,7 @@ index 36739a1..bc80678 100644
      if (!secs || !*secs)
          return;
      s_watchdog_secs = (unsigned)atoi(secs);
-@@ -2768,6 +2954,170 @@ void xbox_WatchdogStart(void)
+@@ -2768,6 +2965,170 @@ void xbox_WatchdogStart(void)
          CloseHandle(h);
  }
  
@@ -24270,7 +24309,7 @@ index 36739a1..bc80678 100644
  /* SSE. 128 bits of architectural state, per-thread like the rest. */
  RECOMP_TLS RecompMmx g_mm0, g_mm1, g_mm2, g_mm3;
  RECOMP_TLS RecompMmx g_mm4, g_mm5, g_mm6, g_mm7;
-@@ -3503,7 +3853,7 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
+@@ -3503,7 +3864,7 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
          g_nv2a_memory = layout_commit_at((LPVOID)nv2a_native, XBOX_NV2A_SIZE);
          /* The pushbuffer survey rides on the same poll, so either
           * variable arms it. */
@@ -24279,7 +24318,7 @@ index 36739a1..bc80678 100644
          s_nv2a_trace = getenv("RECOMP_NV2A_TRACE") != NULL
                      || getenv("RECOMP_PB_SCAN") != NULL
                      || getenv("RECOMP_PB_EXEC") != NULL;
-@@ -3775,6 +4125,45 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
+@@ -3775,6 +4136,45 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
                  (int)((mirrors_ok + 1) * g_memory_size / (1024 * 1024)));
      }
  
@@ -24325,7 +24364,7 @@ index 36739a1..bc80678 100644
      /* Guest address space above the mirrors, for titles that ask for a specific
       * high address. RECOMP_EXT_VMA; a no-op without it. Straight after the
       * mirrors, while a fixed host address is still likely to be free. */
-@@ -3960,6 +4349,11 @@ void xbox_MemoryLayoutShutdown(void)
+@@ -3960,6 +4360,11 @@ void xbox_MemoryLayoutShutdown(void)
       * tiled alias, and every one of those comes back as "failed" while init
       * still returns TRUE because they are best-effort. The result is a layout
       * that looks initialised and has no device apertures at all. */
@@ -24337,7 +24376,7 @@ index 36739a1..bc80678 100644
      if (g_tiled_view) {
          UnmapViewOfFile(g_tiled_view);
          g_tiled_view = NULL;
-@@ -4145,6 +4539,23 @@ static int heap_insert_free(int at, uint32_t addr, uint32_t size)
+@@ -4145,6 +4550,23 @@ static int heap_insert_free(int at, uint32_t addr, uint32_t size)
      return 1;
  }
  
@@ -24361,7 +24400,7 @@ index 36739a1..bc80678 100644
  /* Take exactly `size` bytes, aligned, out of free block `i`; what is left in
   * front of and behind the piece stays free. Returns 0 when the block has no
   * room for them. Caller holds g_heap_lock. */
-@@ -4169,6 +4580,7 @@ static uint32_t heap_carve_block(int i, uint32_t size, uint32_t alignment)
+@@ -4169,6 +4591,7 @@ static uint32_t heap_carve_block(int i, uint32_t size, uint32_t alignment)
      g_heap_blocks[i].free = 0; g_heap_blocks[i].named = 0;
      if (back && !heap_insert_free(i + 1, start + size, back))
          g_heap_blocks[i].size += back;   /* table full: keep it attached */
@@ -24369,7 +24408,7 @@ index 36739a1..bc80678 100644
      memset((void *)((uintptr_t)start + g_memory_offset), 0, size);
      return start;
  }
-@@ -4442,44 +4854,134 @@ static void contig_take(uint32_t first, uint32_t n)
+@@ -4442,44 +4865,134 @@ static void contig_take(uint32_t first, uint32_t n)
          g_contig_first_free++;
  }
  
@@ -24528,7 +24567,7 @@ index 36739a1..bc80678 100644
  
      if (alignment < CONTIG_PAGE) alignment = CONTIG_PAGE;
      if (alignment & (alignment - 1)) {            /* round up to a power of 2 */
-@@ -4497,32 +4999,40 @@ uint32_t xbox_ContiguousAllocEx(uint32_t size, uint32_t alignment,
+@@ -4497,32 +5010,40 @@ uint32_t xbox_ContiguousAllocEx(uint32_t size, uint32_t alignment,
      if (limit > CONTIG_USABLE) limit = CONTIG_USABLE;
  
      contig_lock();
@@ -24562,14 +24601,14 @@ index 36739a1..bc80678 100644
 +                && p + n > CONTIG_LOW_RESERVE_START) {
 +            p = (CONTIG_LOW_RESERVE_END + align_pages - 1) & ~(align_pages - 1);
 +            continue;
-         }
++        }
 +        for (q = p; q < p + n && !g_contig_used[q]; q++)
 +            ;
 +        if (q == p + n) {
 +            contig_take(p, n);
 +            result = XBOX_CONTIG_BASE + p * CONTIG_PAGE;
 +            break;
-+        }
+         }
 +        /* Skip the used run that stopped us, then realign. */
 +        while (q < limit && g_contig_used[q]) q++;
 +        p = (q + align_pages - 1) & ~(align_pages - 1);
@@ -24589,7 +24628,7 @@ index 36739a1..bc80678 100644
      } else {
          uint32_t best = 0, run = 0;
          for (q = 0; q < CONTIG_USABLE; q++) {
-@@ -4613,13 +5123,19 @@ int xbox_ContiguousFree(uint32_t va)
+@@ -4613,13 +5134,19 @@ int xbox_ContiguousFree(uint32_t va)
          }
          return 0;
      }
@@ -24614,14 +24653,13 @@ index 36739a1..bc80678 100644
      contig_unlock();
      return 1;
  }
-@@ -4672,195 +5188,76 @@ uint32_t xbox_ContiguousInUseBytes(void)
+@@ -4672,195 +5199,76 @@ uint32_t xbox_ContiguousInUseBytes(void)
      return g_contig_pages_in_use * CONTIG_PAGE;
  }
  
 -/* Physical pages below 64 MB that MmGetPhysicalAddress has handed out for a
 - * heap address, whose physical number is its virtual address.
-+/* Physical numbers for guest RAM.
-  *
+- *
 - * On the console a physical page is one page of RAM. Here the window and the
 - * RAM below 64 MB are separate storage, and the arena above hands out
 - * physical numbers that the heap and the image also use. So one number can
@@ -24631,17 +24669,7 @@ index 36739a1..bc80678 100644
 - * into the voice's scatter-gather list; when those numbers fall inside a
 - * block the arena has handed out, the APU read the window copy and played
 - * whatever the window held there as PCM.
-+ * On the console a physical page is one page of RAM, and the image, the heap
-+ * and contiguous memory all come out of the same 64 MB. Here the window and
-+ * guest RAM are separate storage: the window holds physical [0, 64 MB) at
-+ * XBOX_CONTIG_BASE, and RAM (image, stacks, heap) is mapped at its own VAs.
-+ * MmGetPhysicalAddress used to hand a RAM VA back unchanged, so heap page
-+ * 0x01418000 and window page 0x81418000 were both physical 0x01418000, and a
-+ * device given only the number could not tell which the title meant. The NV2A
-+ * read heap textures from the window; preferring the heap where the title had
-+ * named a heap page broke vertex buffers that lived in the window. The APU and
-+ * the OHCI kept per-page records of which numbers the title had named as RAM.
-  *
+- *
 - * MmGetPhysicalAddress is the one moment the runtime sees which copy the title
 - * means, so it records RAM names here. Heap pages only: the image, its BSS and
 - * the stacks are never freed, so a record there would never clear, and a
@@ -24700,13 +24728,7 @@ index 36739a1..bc80678 100644
 -}
 -
 -/* Whether physical byte `pa` is RAM the title named, at byte precision.
-+ * So RAM gets numbers of its own, above anything the window can hand out:
-+ * RAM VA v is physical XBOX_RAM_PHYS_BASE + v. The number says which storage
-+ * it is, nothing has to be remembered, and a device resolves it back with
-+ * xbox_PhysIsRam. A view of RAM at XBOX_CONTIG_BASE + XBOX_RAM_PHYS_BASE
-+ * (mapped in xbox_MemoryLayoutInit) keeps the console's "physical P is at
-+ * 0x80000000 | P" true for these numbers too, for a title or a device model
-+ * that turns a physical address back into a pointer that way.
++/* Physical numbers for guest RAM.
   *
 - * The page map says a heap page was named; a page is 4 KB and is shared.
 - * Def Jam: Fight for NY's six-channel mix buffer is a window allocation
@@ -24730,7 +24752,17 @@ index 36739a1..bc80678 100644
 -}
 -
 -/* A heap page's physical number in the first RAM mirror.
-- *
++ * On the console a physical page is one page of RAM, and the image, the heap
++ * and contiguous memory all come out of the same 64 MB. Here the window and
++ * guest RAM are separate storage: the window holds physical [0, 64 MB) at
++ * XBOX_CONTIG_BASE, and RAM (image, stacks, heap) is mapped at its own VAs.
++ * MmGetPhysicalAddress used to hand a RAM VA back unchanged, so heap page
++ * 0x01418000 and window page 0x81418000 were both physical 0x01418000, and a
++ * device given only the number could not tell which the title meant. The NV2A
++ * read heap textures from the window; preferring the heap where the title had
++ * named a heap page broke vertex buffers that lived in the window. The APU and
++ * the OHCI kept per-page records of which numbers the title had named as RAM.
+  *
 - * The record above cannot settle one case: a live heap block the title named
 - * and a live window buffer on the same physical numbers. Whichever copy the
 - * APU picks, one of the two plays the other's bytes. In Def Jam: Fight for NY
@@ -24738,7 +24770,14 @@ index 36739a1..bc80678 100644
 - * translation) moved a named heap page over its numbers, and the stream read
 - * RAM for those pages: about 1,300 one-slice gaps a minute in the opening
 - * scene, heard as crackling.
-- *
++ * So RAM gets numbers of its own, above anything the window can hand out:
++ * RAM VA v is physical XBOX_RAM_PHYS_BASE + v. The number says which storage
++ * it is, nothing has to be remembered, and a device resolves it back with
++ * xbox_PhysIsRam. A view of RAM at XBOX_CONTIG_BASE + XBOX_RAM_PHYS_BASE
++ * (mapped in xbox_MemoryLayoutInit) keeps the console's "physical P is at
++ * 0x80000000 | P" true for these numbers too, for a title or a device model
++ * that turns a physical address back into a pointer that way.
+  *
 - * So the heap is not given those numbers at all. A heap page below 64 MB is
 - * named va + the RAM size, which is where the first mirror shows the same
 - * bytes; the console's memory controller wraps such an address back onto the
@@ -24863,7 +24902,7 @@ index 36739a1..bc80678 100644
  uint32_t xbox_HeapAlloc(uint32_t size, uint32_t alignment)
  {
      uint32_t r;
-@@ -4924,6 +5321,7 @@ static uint32_t heap_alloc_locked(uint32_t size, uint32_t alignment)
+@@ -4924,6 +5332,7 @@ static uint32_t heap_alloc_locked(uint32_t size, uint32_t alignment)
              }
              g_heap_blocks[i].free = 0; g_heap_blocks[i].named = 0;
              result = g_heap_blocks[i].addr;
@@ -24871,7 +24910,7 @@ index 36739a1..bc80678 100644
              memset((void *)((uintptr_t)result + g_memory_offset), 0, size);
              return result;
          }
-@@ -5063,7 +5461,7 @@ void xbox_HeapFree(uint32_t xbox_va)
+@@ -5063,7 +5472,7 @@ void xbox_HeapFree(uint32_t xbox_va)
           * An emptied slot keeps its address: heap_block_at binary-searches
           * the table by address. */
          {
@@ -24880,7 +24919,7 @@ index 36739a1..bc80678 100644
              if (xbox_HeapReclaimEnabled()) {
                  while (n < g_heap_block_count && g_heap_blocks[n].size == 0) n++;
                  while (p >= 0 && g_heap_blocks[p].size == 0) p--;
-@@ -5077,12 +5475,7 @@ void xbox_HeapFree(uint32_t xbox_va)
+@@ -5077,12 +5486,7 @@ void xbox_HeapFree(uint32_t xbox_va)
                  g_heap_blocks[p].addr + g_heap_blocks[p].size == g_heap_blocks[i].addr) {
                  g_heap_blocks[p].size += g_heap_blocks[i].size;
                  g_heap_blocks[i].size = 0;
