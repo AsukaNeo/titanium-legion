@@ -513,6 +513,9 @@ static void paint_corner(HDC dc, uint32_t *bits, int w, int h, int px0, int py0,
     seal_alpha(bits, w, h, &box, 0xB8);
 }
 
+/* The window's shape, for the windshield spread (sb_input.c). */
+volatile float tl_window_aspect;
+
 static int layer(HDC dc, uint32_t *bits, int w, int h)
 {
     static int last_key = -1, last_w, last_h, last_px, last_pw, last_mode;
@@ -520,6 +523,8 @@ static int layer(HDC dc, uint32_t *bits, int w, int h)
     char head[80], how[120];
     int key, px, py, pw, ph, mode = 0, lamp = 0;
 
+    if (h > 0)
+        tl_window_aspect = (float)w / (float)h;
     head[0] = 0;
     how[0] = 0;
     s_ps = pad_is_ps();

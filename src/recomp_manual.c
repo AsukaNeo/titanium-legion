@@ -956,3 +956,21 @@ void sub_00194E96(void)
     set_memf(g_esp + 12, aspect);
     sub_00194E96_gen();
 }
+
+/* Mission start (sets up the sortie from the pilot's mission number). For
+ * testing only: TL_TEST_MISSION=n starts mission n in place of the pilot's own,
+ * so later missions can be checked without playing through. */
+extern void sub_0002C150_gen(void);
+void sub_0002C150(void)
+{
+    static int m = -2;
+    if (m == -2) {
+        const char *e = getenv("TL_TEST_MISSION");
+        m = e && *e ? atoi(e) : -1;
+    }
+    if (m >= 0) {
+        fprintf(stderr, "  [TL] test mission %d (pilot's was %d)\n", m, (int)(int16_t)MEM16(0x3B90E0));
+        MEM16(0x3B90E0) = (uint16_t)m;
+    }
+    sub_0002C150_gen();
+}

@@ -171,6 +171,12 @@ static void tl_default_env(void)
          * game thread spent half its time in the cockpit spinning on it. */
         { "RECOMP_FENCE_SEM",       "1" },
         { "RECOMP_KICK_TRAP",       "1" },
+        /* Flips are paced by the kernel's vblank count, the clock the game
+         * presents by, not a second 60 Hz clock that drifts against it. */
+        { "RECOMP_PACE_KVBL",       "1" },
+        /* The HUD is lines: drawn 1.5 game pixels wide they read better on
+         * a modern screen. F10 > Line width changes it. */
+        { "RECOMP_LINE_WIDTH_DEFAULT", "1.5" },
     };
     size_t i;
     for (i = 0; i < sizeof defaults / sizeof defaults[0]; i++)
@@ -858,6 +864,16 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
      * write: device = MEM32(0x0021AFE0); mirror MEM32(device+0x30) into
      * *(device+0x34), the XDK 4627 layout Aggressive Inline uses too. */
     xbox_Nv2aMirrorFence(0x0021AFE0, 0x30, 0x34);
+
+    {   /* "Skip intro movies" ([game] skip_intros, off by default): the
+         * opening film and the one before Mission 00. Each is skipped with a
+         * Start press once it plays, as a player would; a missing file could
+         * read as a disc error. */
+        extern void xbox_PathSetIntroMovies(const char *names);
+        extern void xbox_PathSetIntroSkipByPress(int on);
+        xbox_PathSetIntroMovies("OPJ.BIK;S00EV01J.BIK");
+        xbox_PathSetIntroSkipByPress(1);
+    }
 
     /* Arm the hang watchdog. Does nothing unless RECOMP_WATCHDOG_SECS is set,
      * and must be called from this thread -- the guest registers it samples are

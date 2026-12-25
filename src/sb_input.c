@@ -393,6 +393,7 @@ static void script_apply(ScriptOut *o)
 /* Guest addresses: the mode flag (0 in a mission, not in menus), the
  * diagnostics bars, their marker. */
 #define G_MODE   0x3B9400
+#define G_RUNNING 0x358660    /* set while the mech is running, cleared by a load */
 #define G_BARS   0x55D8DC
 #define G_MARKER 0x55D984
 
@@ -424,7 +425,45 @@ extern int xbox_FramebufferWindowWidescreen(void);
 #define COCKPIT_WIDE  1.5f
 
 static int s_outside_fov;               /* percent wider, 0 = the game's */
+/* Cockpit zoom: the frame shown this many hundredths larger around the main
+ * monitor, the cockpit's edges going off-screen. Free: it is only where the
+ * presenter puts the frame. 100 = the whole cockpit. */
+static int s_zoom = 100;
+#define ZOOM_CX 320.0f
+#define ZOOM_CY 200.0f                  /* a little below the monitor's middle, for the dials */
 static volatile int s_cockpit_wide;     /* the cockpit camera was widened */
+/* Windshield spread: the frame is shown wider than the cockpit camera's 1.5
+ * (up to the window's 16:9), and the toolkit bends the cockpit pass sideways
+ * (xbox_GpuSetScreenWarp) so the side panels keep their shape and move out into
+ * that room while the middle, the windshield and the monitors above and below
+ * it, widens to fill the gap. The outside cameras widen by the same amount, so
+ * the battlefield is not stretched: more of it shows. SPREAD_A is the
+ * windshield's half-width in the cockpit camera's clip x. 0 = off. */
+static int s_spread = 178;              /* hundredths of the shown aspect, 0 = off; Full by default */
+#define SPREAD_A 0.6f
+/* The bend for a spread: m keeps the side panels' shape once the frame is
+ * shown at f instead of 1.5, k widens the middle so the edges still meet, and
+ * the windshield ends up k * f / 1.5 wider on screen. */
+extern volatile float tl_window_aspect;    /* sb_help.c */
+
+/* The shape the spread shows the frame at: the setting's, but no wider than
+ * the window, so a 16:10 window keeps the side panels in view. */
+static float spread_shown(void)
+{
+    float f = (float)s_spread / 100.0f, wa = tl_window_aspect;
+    if (wa > 0.0f && wa < f)
+        f = wa;
+    return f < COCKPIT_WIDE ? COCKPIT_WIDE : f;
+}
+
+static void spread_params(float *k, float *m, float *stretch)
+{
+    float f = spread_shown();
+    *m = COCKPIT_WIDE / f;
+    *k = (1.0f - (1.0f - SPREAD_A) * *m) / SPREAD_A;
+    *stretch = *k * f / COCKPIT_WIDE;
+}
+extern void xbox_GpuSetScreenWarp(int on, uint32_t w, uint32_t h, float a, float k, float m);
 
 void tl_view_camera(uint32_t ret, float *fovy, float *aspect)
 {
@@ -436,6 +475,14 @@ void tl_view_camera(uint32_t ret, float *fovy, float *aspect)
     if ((ret == 0x00041FE7u || ret == 0x000420AFu) && *aspect > 0.99f && *aspect < 1.01f
             && s_outside_fov > 0)
         *fovy = 2.0f * atanf(tanf(*fovy * 0.5f) * (1.0f + (float)s_outside_fov / 100.0f));
+    /* built once per sortie: widened by the setting, so the world isn't
+     * stretched by the spread (from the next sortie, like Outside view) */
+    if ((ret == 0x00041FE7u || ret == 0x000420AFu) && *aspect > 0.99f && *aspect < 1.01f
+            && s_spread > 0 && xbox_FramebufferWindowWidescreen()) {
+        float k, m, stretch;
+        spread_params(&k, &m, &stretch);
+        *aspect *= stretch;
+    }
 }
 
 static TlSbGuide s_guide = { TL_STEP_NONE, 0, -1, 0, 1, 0 };
@@ -459,6 +506,24 @@ static const uint8_t *guest(void)
 {
     extern ptrdiff_t g_xbox_mem_offset;
     return (const uint8_t *)g_xbox_mem_offset;
+}
+
+/* Testing only: TL_TEST_MISSION=n keeps the pilot's mission number at n every
+ * frame (recomp_manual.c sets it once more at the sortie start), so later
+ * missions can be checked without playing through. It has to hold all the
+ * way: the game reloads the pilot (mission number and all) before a sortie
+ * and loads the map files from that number, so letting go at the first
+ * sortie start put the tutorial map's ground under the chosen mission's
+ * stage. Not for players. */
+static void test_mission(void)
+{
+    static int m = -2;
+    if (m == -2) {
+        const char *e = getenv("TL_TEST_MISSION");
+        m = e && *e ? atoi(e) : -1;
+    }
+    if (m >= 0)
+        *(uint16_t *)(guest() + 0x3B90E0) = (uint16_t)m;
 }
 
 /* Blinking now: it changed in the last second and is still lit. */
@@ -488,6 +553,7 @@ static void guide_update(DWORD now)
 {
     static DWORD ask_until;
     static int ask_held = -1;
+    static DWORD hot_since;
     float marker, low;
     int i, asking = 0, only = -1;
 
@@ -522,7 +588,23 @@ static void guide_update(DWORD now)
             s_stage = S_HATCH;
             s_gear = 0;
             memset(s_toggle, 0, sizeof s_toggle);
-        }
+            hot_since = 0;
+        } else if (*(const uint32_t *)(guest() + G_MODE) == 0
+                   && *(const uint32_t *)(guest() + G_RUNNING) != 0) {
+            /* A sortie that starts with the mech already running (the
+             * airdrop of mission 19): no hatch, no start-up, just the
+             * cockpit once the intro is over. */
+            if (!hot_since)
+                hot_since = now ? now : 1;
+            else if (now - hot_since > 500) {
+                s_stage = S_RUNNING;
+                s_gear = 0;
+                memset(s_toggle, 0, sizeof s_toggle);
+                hot_since = 0;
+                fprintf(stderr, "  [SB] sortie started running\n");
+            }
+        } else
+            hot_since = 0;
         break;
     case S_HATCH:
         if (asking == 1 && only == 2)
@@ -882,20 +964,70 @@ static int s_onscreen = 1;
 int tl_sb_onscreen(void) { return s_onscreen; }
 static void onscreen_set(int v) { s_onscreen = v != 0; }
 
-/* Only one wider step: 40% wider (tried as "Widest") made the game slip from
- * 30 to as low as 4-10 a second, with no busy code to show for it. */
-static const int s_fov_steps[] = { 0, 20 };
-static const char *const s_fov_names[] = { "Standard", "Wider" };
-static const char *const s_fov_values[] = { "0", "20" };
-static int fov_get(void) { return s_outside_fov >= 20 ? 1 : 0; }
-static void fov_set(int v) { s_outside_fov = s_fov_steps[v > 0 ? 1 : 0]; }
+/* Percent wider than the game's own field of view. 40% once made the game
+ * slip to 4-10 a second; since the exact GPU fence (RECOMP_FENCE_SEM) every
+ * step holds 28-29 a second, 80% included. */
+static const int s_fov_steps[] = { 0, 20, 40, 60, 80 };
+static const char *const s_fov_names[] = { "Standard", "Wider", "Widest", "Ultra wide", "Super wide" };
+static const char *const s_fov_values[] = { "0", "20", "40", "60", "80" };
+static int fov_get(void)
+{
+    int k, cur = 0;
+    for (k = 0; k < 5; k++)
+        if (s_outside_fov >= s_fov_steps[k])
+            cur = k;
+    return cur;
+}
+static void fov_set(int v) { s_outside_fov = s_fov_steps[v < 0 ? 0 : v > 4 ? 4 : v]; }
 
 static const FbGameChoice s_fov_choice = {
     "Outside view", "View",
-    "How much of the battlefield the windshield shows. Wider fits more in at the sides "
-    "and above, with everything a little smaller. From the next sortie.",
+    "How much of the battlefield the windshield shows. Each step fits more in at the "
+    "sides and above, with everything smaller. From the next sortie.",
     "view", "outside", "TL_OUTSIDE_VIEW",
-    2, s_fov_names, s_fov_values, 0, fov_get, fov_set
+    5, s_fov_names, s_fov_values, 0, fov_get, fov_set
+};
+
+static const int s_zoom_steps[] = { 100, 115, 130, 145 };
+static const char *const s_zoom_names[] = { "Off", "1.15x", "1.3x", "1.45x" };
+static const char *const s_zoom_values[] = { "100", "115", "130", "145" };
+static int zoom_get(void)
+{
+    int k, cur = 0;
+    for (k = 0; k < 4; k++)
+        if (s_zoom >= s_zoom_steps[k])
+            cur = k;
+    return cur;
+}
+static void zoom_set(int v) { s_zoom = s_zoom_steps[v < 0 ? 0 : v > 3 ? 3 : v]; }
+
+static const FbGameChoice s_zoom_choice = {
+    "Cockpit zoom", "View",
+    "Shows the main screen bigger by letting the cockpit's edges go off-screen; the "
+    "side readouts grow with it and the lowest dials are cut. Costs nothing in speed.",
+    "view", "zoom", "TL_ZOOM",
+    4, s_zoom_names, s_zoom_values, 0, zoom_get, zoom_set
+};
+
+static const int s_spread_steps[] = { 0, 164, 178 };
+static const char *const s_spread_names[] = { "Off", "Some", "Full" };
+static const char *const s_spread_values[] = { "0", "164", "178" };
+static int spread_get(void)
+{
+    int k, cur = 0;
+    for (k = 0; k < 3; k++)
+        if (s_spread >= s_spread_steps[k])
+            cur = k;
+    return cur;
+}
+static void spread_set(int v) { s_spread = s_spread_steps[v < 0 ? 0 : v > 2 ? 2 : v]; }
+
+static const FbGameChoice s_spread_choice = {
+    "Windshield spread", "View",
+    "With Widescreen on: pushes the cockpit's side panels out into the bars beside the "
+    "picture and widens the windshield into the room left, showing more of the battlefield.",
+    "view", "spread", "TL_SPREAD",
+    3, s_spread_names, s_spread_values, 2, spread_get, spread_set
 };
 
 static const FbGameChoice s_onscreen_choice = {
@@ -917,6 +1049,8 @@ void tl_sb_options_init(void)
     xbox_FbAddChoice(&s_accel_choice);
     xbox_FbAddChoice(&s_onscreen_choice);
     xbox_FbAddChoice(&s_fov_choice);
+    xbox_FbAddChoice(&s_zoom_choice);
+    xbox_FbAddChoice(&s_spread_choice);
     xbox_FbSetControlsCard(controls_card, "Controls reference",
                            "The controls in use, Easy Pilot or classic, on a controller, with the keyboard under it.");
 }
@@ -966,9 +1100,18 @@ static void sb_fill(int pad, uint8_t *report)
     if (pad != 0)
         return;
     menu = in_menu();
+    test_mission();
     memset(&xs, 0, sizeof xs);
     if (XInputGetState(0, &xs) == ERROR_SUCCESS)
         g = &xs.Gamepad;
+    {   /* "Skip intro movies": the toolkit presses Start once a film is
+         * playing (xbox_PathSetIntroSkipByPress), as a player would. */
+        extern int xbox_InputPulseActive(void);
+        if (xbox_InputPulseActive()) {
+            g = &xs.Gamepad;
+            xs.Gamepad.wButtons |= XINPUT_GAMEPAD_START;
+        }
+    }
 
     if (g) {
         shift = (g->wButtons & XINPUT_GAMEPAD_RIGHT_SHOULDER) != 0;
@@ -1070,11 +1213,31 @@ static void sb_fill(int pad, uint8_t *report)
              * which the widened cockpit camera draws narrower */
             int cockpit = s_stage != S_OUTSIDE, wide = xbox_FramebufferWindowWidescreen();
             float squeeze = cockpit && wide && s_cockpit_wide ? (4.0f / 3.0f) / COCKPIT_WIDE : 1.0f;
-            xbox_FramebufferSetAspect(!wide ? 0.0f : squeeze < 1.0f ? COCKPIT_WIDE : 4.0f / 3.0f);
+            /* windshield spread: on while the cockpit camera is in use */
+            float shown = squeeze < 1.0f ? COCKPIT_WIDE : 4.0f / 3.0f;
+            int spread = s_spread > 0 && squeeze < 1.0f;
+            float k = 1.0f, m = 1.0f, stretch = 1.0f;
+            static int spread_was = -1;
+            if (spread != spread_was)
+                fprintf(stderr, "  [TL] windshield spread %s (%d)\n", spread ? "on" : "off", s_spread);
+            spread_was = spread;
+            if (spread) {
+                spread_params(&k, &m, &stretch);
+                shown = spread_shown();
+                xbox_GpuSetScreenWarp(1, 640, 480, SPREAD_A, k, m);
+            } else
+                xbox_GpuSetScreenWarp(0, 0, 0, 0.0f, 1.0f, 1.0f);
+            xbox_FramebufferSetAspect(!wide ? 0.0f : shown);
             if (s_guide.view && cockpit)
-                xbox_FramebufferSetCrop(320.0f + (VIEW_X - 320.0f) * squeeze, VIEW_Y,
-                                        VIEW_W * squeeze, VIEW_H);
-            else
+                xbox_FramebufferSetCrop(320.0f + (VIEW_X - 320.0f) * squeeze * k, VIEW_Y,
+                                        VIEW_W * squeeze * k, VIEW_H);
+            else if (cockpit && s_zoom > 100) {
+                float z = (float)s_zoom / 100.0f, w = 640.0f / z, h = 480.0f / z;
+                float y = ZOOM_CY - h * 0.5f;
+                if (y < 0.0f) y = 0.0f;
+                if (y + h > 480.0f) y = 480.0f - h;
+                xbox_FramebufferSetCrop(ZOOM_CX - w * 0.5f, y, w, h);
+            } else
                 xbox_FramebufferSetCrop(0, 0, 0, 0);
         }
         step = step_button((pad_start && !shift) || key(VK_RETURN) || sc.step, now);
