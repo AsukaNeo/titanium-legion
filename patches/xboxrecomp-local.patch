@@ -502,7 +502,7 @@ index 3a3996f..115f6fe 100644
  static inline void stl_le_phys(void *as, hwaddr addr, uint32_t val) {
      (void)as;
 diff --git a/src/apu/apu_state.h b/src/apu/apu_state.h
-index f17f75f..9299c7c 100644
+index f17f75f..2d4bdb8 100644
 --- a/src/apu/apu_state.h
 +++ b/src/apu/apu_state.h
 @@ -153,7 +153,6 @@ typedef struct DSPState {
@@ -538,7 +538,101 @@ index f17f75f..9299c7c 100644
          sv->h = flush_to_zero(in - sv->l - sv->q * sv->b);
          sv->b = sv->b + sv->f * sv->h;
          sv->l = flush_to_zero(sv->l + sv->f * sv->b);
-@@ -494,6 +495,7 @@ struct MCPXAPUState {
+@@ -201,10 +202,16 @@ static inline float run_svf(sv_filter *sv, float in) {
+ #define HRTF_BUFLEN             (HRTF_NUM_TAPS + HRTF_MAX_DELAY_SAMPLES)
+ #define HRTF_PARAM_SMOOTH_ALPHA 0.01f
+ 
++/* [hr1] The history is kept twice over (buf[i] == buf[i + HRTF_BUFLEN]) so a
++ * tap reads it without wrapping, and the coefficients stop being smoothed
++ * once a step leaves them unchanged (settled), until new targets come. Same
++ * output, bit for bit; the filter was most of the APU thread's time with
++ * many 3D voices (Unreal Championship's tutorial: 74% of a core). */
+ typedef struct {
+     int buf_pos;
++    int settled;
+     struct {
+-        float buf[HRTF_BUFLEN];
++        float buf[2 * HRTF_BUFLEN];
+         float hrir_coeff_cur[HRTF_NUM_TAPS];
+         float hrir_coeff_tar[HRTF_NUM_TAPS];
+     } ch[2];
+@@ -225,6 +232,7 @@ static inline void hrtf_filter_clear_history(HrtfFilter *f) {
+ static inline void
+ hrtf_filter_set_target_params(HrtfFilter *f, float hrir_coeff[2][HRTF_NUM_TAPS],
+                               float itd) {
++    f->settled = 0;
+     f->itd_tar = fmaxf(-(float)HRTF_MAX_DELAY_SAMPLES,
+                         fminf(itd, (float)HRTF_MAX_DELAY_SAMPLES));
+     for (int ch = 0; ch < 2; ch++) {
+@@ -246,14 +254,24 @@ static inline float hrtf_filter_smooth_param(float cur, float tar) {
+ }
+ 
+ static inline void hrtf_filter_step_parameters(HrtfFilter *f) {
++    int changed = 0;
++    if (f->settled)
++        return;
+     for (int ch = 0; ch < 2; ch++) {
+         float *cc = f->ch[ch].hrir_coeff_cur;
+         float *ct = f->ch[ch].hrir_coeff_tar;
+         for (int k = 0; k < HRTF_NUM_TAPS; k++) {
+-            cc[k] = hrtf_filter_smooth_param(cc[k], ct[k]);
++            float v = hrtf_filter_smooth_param(cc[k], ct[k]);
++            changed |= v != cc[k];
++            cc[k] = v;
+         }
+     }
+-    f->itd_cur = hrtf_filter_smooth_param(f->itd_cur, f->itd_tar);
++    {
++        float v = hrtf_filter_smooth_param(f->itd_cur, f->itd_tar);
++        changed |= v != f->itd_cur;
++        f->itd_cur = v;
++    }
++    f->settled = !changed;
+ }
+ 
+ static inline void hrtf_filter_process(HrtfFilter *f,
+@@ -264,20 +282,21 @@ static inline void hrtf_filter_process(HrtfFilter *f,
+         for (int ch = 0; ch < 2; ch++) {
+             float *buf = f->ch[ch].buf;
+             float *coeff = f->ch[ch].hrir_coeff_cur;
+-            buf[f->buf_pos] = in[n][ch];
++            buf[f->buf_pos] = buf[f->buf_pos + HRTF_BUFLEN] = in[n][ch];
+             float d = f->itd_cur * (ch == 0 ? +1.0f : -1.0f);
+             if (d < 0.0f) d = 0.0f;
+             int di = (int)d;
+             float dfrac = d - di;
+             float acc = 0.0f;
+-            for (int k = 0; k < HRTF_NUM_TAPS; k++) {
+-                int idx1 = (f->buf_pos - di - k + HRTF_BUFLEN) % HRTF_BUFLEN;
+-                float s = buf[idx1];
+-                if (dfrac > 0.0f) {
+-                    int idx2 = (idx1 - 1 + HRTF_BUFLEN) % HRTF_BUFLEN;
+-                    s = s * (1 - dfrac) + buf[idx2] * dfrac;
+-                }
+-                acc += coeff[k] * s;
++            /* buf_pos - di - k, wrapped, is the same slot as this index into
++             * the doubled history: always within 1 .. 2 * HRTF_BUFLEN - 1. */
++            const float *at = buf + f->buf_pos + HRTF_BUFLEN - di;
++            if (dfrac > 0.0f) {
++                for (int k = 0; k < HRTF_NUM_TAPS; k++)
++                    acc += coeff[k] * (at[-k] * (1 - dfrac) + at[-k - 1] * dfrac);
++            } else {
++                for (int k = 0; k < HRTF_NUM_TAPS; k++)
++                    acc += coeff[k] * at[-k];
+             }
+             out[n][ch] = acc;
+         }
+@@ -386,6 +405,9 @@ typedef struct MCPXAPUVoiceFilter {
+     float rs_last[2], rs_next[2], rs_pos;
+     int   rs_have;
+     sv_filter svf[2];
++    /* The parametric equalizer (FMODE 2): band-pass history per channel,
++     * x[n-1], x[n-2], y[n-1], y[n-2]. */
++    float peq[2][4];
+     HrtfFilter hrtf;
+     float gain_prev[8];     /* each bin's gain at the end of the last frame */
+     bool gain_valid;
+@@ -494,6 +516,7 @@ struct MCPXAPUState {
      /* The sequencer's sample counter (what XGSCNT reads back). Resets when
       * the title writes XGSCNT; advances 48 kHz while the sequencer runs. */
      uint64_t sample_count;
@@ -547,7 +641,7 @@ index f17f75f..9299c7c 100644
      int ep_frame_div;
      int sleep_acc_us;
 diff --git a/src/apu/apu_vp.c b/src/apu/apu_vp.c
-index 2f74341..90e5375 100644
+index 2f74341..d10de1f 100644
 --- a/src/apu/apu_vp.c
 +++ b/src/apu/apu_vp.c
 @@ -73,6 +73,10 @@ static const struct {
@@ -561,7 +655,15 @@ index 2f74341..90e5375 100644
  static void set_notify_status(MCPXAPUState *d, uint32_t v, int notifier,
                                int status)
  {
-@@ -179,6 +183,7 @@ static void voice_off(MCPXAPUState *d, uint16_t v)
+@@ -97,6 +101,7 @@ static void voice_reset_filters(MCPXAPUState *d, uint16_t v)
+ {
+     assert(v < MCPX_HW_MAX_VOICES);
+     memset(&d->vp.filters[v].svf, 0, sizeof(d->vp.filters[v].svf));
++    memset(&d->vp.filters[v].peq, 0, sizeof(d->vp.filters[v].peq));
+     d->vp.filters[v].gain_valid = false;     /* a new voice starts at its level */
+     hrtf_filter_clear_history(&d->vp.filters[v].hrtf);
+     if (d->vp.filters[v].resampler) {
+@@ -179,6 +184,7 @@ static void voice_off(MCPXAPUState *d, uint16_t v)
          assert(d->vp.ssl[v].ssl_index <= 1);
          notifier += d->vp.ssl[v].ssl_index;
      }
@@ -569,7 +671,7 @@ index 2f74341..90e5375 100644
      set_notify_status(d, v, notifier, NV1BA0_NOTIFICATION_STATUS_DONE_SUCCESS);
  }
  
-@@ -216,11 +221,17 @@ static bool is_voice_locked(MCPXAPUState *d, uint16_t v)
+@@ -216,11 +222,17 @@ static bool is_voice_locked(MCPXAPUState *d, uint16_t v)
   * HRIR coefficient setter
   * ============================================================ */
  
@@ -589,7 +691,7 @@ index 2f74341..90e5375 100644
  }
  
  /* ============================================================
-@@ -556,10 +567,10 @@ static void fe_method(MCPXAPUState *d, uint32_t method, uint32_t argument)
+@@ -556,10 +568,10 @@ static void fe_method(MCPXAPUState *d, uint32_t method, uint32_t argument)
          if (method >= NV1BA0_PIO_SET_HRIR && method < NV1BA0_PIO_SET_HRIR_X) {
              assert(d->vp.hrtf.current_entry < HRTF_ENTRY_COUNT);
              slot = (method - NV1BA0_PIO_SET_HRIR) / 4;
@@ -604,7 +706,7 @@ index 2f74341..90e5375 100644
              int coeff_idx = slot * 2;
              set_hrir_coeff_tar(d, 0, coeff_idx, left0);
              set_hrir_coeff_tar(d, 1, coeff_idx, right0);
-@@ -567,8 +578,8 @@ static void fe_method(MCPXAPUState *d, uint32_t method, uint32_t argument)
+@@ -567,8 +579,8 @@ static void fe_method(MCPXAPUState *d, uint32_t method, uint32_t argument)
              set_hrir_coeff_tar(d, 1, coeff_idx + 1, right1);
          } else if (method == NV1BA0_PIO_SET_HRIR_X) {
              assert(d->vp.hrtf.current_entry < HRTF_ENTRY_COUNT);
@@ -615,7 +717,7 @@ index 2f74341..90e5375 100644
              int16_t itd = (int16_t)GET_MASK(argument, NV1BA0_PIO_SET_HRIR_X_ITD);
              set_hrir_coeff_tar(d, 0, 30, left30);
              set_hrir_coeff_tar(d, 1, 30, right30);
-@@ -1275,6 +1286,7 @@ static int voice_get_samples(MCPXAPUState *d, uint32_t v, float samples[][2],
+@@ -1275,6 +1287,7 @@ static int voice_get_samples(MCPXAPUState *d, uint32_t v, float samples[][2],
                  d->vp.ssl[v].ssl_index = 0;
                  voice_off(d, (uint16_t)v);
              } else {
@@ -623,7 +725,7 @@ index 2f74341..90e5375 100644
                  set_notify_status(d, v, MCPX_HW_NOTIFIER_SSLA_DONE +
                                    d->vp.ssl[v].ssl_index,
                                    NV1BA0_NOTIFICATION_STATUS_DONE_SUCCESS);
-@@ -1338,7 +1350,7 @@ static int voice_get_samples(MCPXAPUState *d, uint32_t v, float samples[][2],
+@@ -1338,7 +1351,7 @@ static int voice_get_samples(MCPXAPUState *d, uint32_t v, float samples[][2],
                  uint32_t linear_addr = block_index * (uint32_t)block_size;
                  if (stream) {
                      hwaddr addr = segment_offset + linear_addr;
@@ -632,7 +734,7 @@ index 2f74341..90e5375 100644
                             block_size);
                  } else {
                      linear_addr += ba;
-@@ -1347,7 +1359,7 @@ static int voice_get_samples(MCPXAPUState *d, uint32_t v, float samples[][2],
+@@ -1347,7 +1360,7 @@ static int voice_get_samples(MCPXAPUState *d, uint32_t v, float samples[][2],
                          hwaddr addr = get_data_ptr(d->regs[NV_PAPU_VPSGEADDR],
                                                     0xFFFFFFFF, linear_addr);
                          adpcm_block[word_index] =
@@ -641,7 +743,7 @@ index 2f74341..90e5375 100644
                          linear_addr += 4;
                      }
                  }
-@@ -1377,19 +1389,19 @@ static int voice_get_samples(MCPXAPUState *d, uint32_t v, float samples[][2],
+@@ -1377,19 +1390,19 @@ static int voice_get_samples(MCPXAPUState *d, uint32_t v, float samples[][2],
                  float fval;
                  switch (sample_size) {
                  case NV_PAVS_VOICE_CFG_FMT_SAMPLE_SIZE_U8:
@@ -665,7 +767,7 @@ index 2f74341..90e5375 100644
                      fval = int32_to_float(ival);
                      break;
                  default:
-@@ -1425,6 +1437,7 @@ static int voice_get_samples(MCPXAPUState *d, uint32_t v, float samples[][2],
+@@ -1425,6 +1438,7 @@ static int voice_get_samples(MCPXAPUState *d, uint32_t v, float samples[][2],
                      d->vp.ssl[v].count[ssl_index] = 0;
                  d->vp.ssl[v].ssl_index = next_index;
                  d->vp.ssl[v].ssl_seg = 0;
@@ -673,7 +775,7 @@ index 2f74341..90e5375 100644
                  set_notify_status(d, v, MCPX_HW_NOTIFIER_SSLA_DONE + ssl_index,
                                    NV1BA0_NOTIFICATION_STATUS_DONE_SUCCESS);
              }
-@@ -1692,10 +1705,11 @@ static void voice_process(MCPXAPUState *d,
+@@ -1692,9 +1706,57 @@ static void voice_process(MCPXAPUState *d,
              float q_f = clampf(q / (1.0f * 0x8000), 0.079407f, 1.0f);
              sv_filter *filter = &d->vp.filters[v].svf[ch];
              setup_svf(filter, fc_f, q_f, F_LP);
@@ -684,11 +786,56 @@ index 2f74341..90e5375 100644
 +            for (int i = 0; i < NUM_SAMPLES_PER_FRAME; i++)
                  samples[i][ch] = run_svf(filter, samples[i][ch]);
 -                samples[i][ch] = fminf(fmaxf(samples[i][ch], -1.0f), 1.0f);
--            }
++        }
++    }
++
++    /* Parametric equalizer, FMODE 2. DirectSound's SetFilter copies its
++     * DSFILTERDESC into the voice as is (sub_002FC202 in Swords to a
++     * Gunfight 2): the mode to CFG_MISC bits 16-17, the 3-bit Q to bits
++     * 18-20, coefficients 0 and 1 to FCA (FCB for a stereo voice's right
++     * channel). For the equalizer they are the centre frequency, as
++     * log2(2 sin(pi f / 48000)) in 1/4096, the same encoding as the
++     * low-pass cutoff, and the gain less one in 1/8192: -8192 removes the
++     * band. The voice is the sound plus that gain times a band-pass of
++     * unity peak at the centre. What the Q bits mean is not documented;
++     * they are read as Q = 2^q. Swords uses it on 15 ambient sounds (flag
++     * bases, torches) to cut their hum at 84-145 Hz, which played at full
++     * strength before (found by ClydeyEXE/uc2-recomp, MIT; our own code).
++     * RECOMP_APU_PEQ=0 turns it off. */
++    static int peq_on = -1;
++    if (peq_on < 0) {
++        const char *e = getenv("RECOMP_APU_PEQ");
++        peq_on = !(e && e[0] == '0');
++    }
++    if (peq_on && fmode == 2) {
++        int qbits = (int)((voice_get_mask(d, v, NV_PAVS_VOICE_CFG_MISC,
++                                          0xFFFFFFFFu) >> 18) & 7);
++        for (int ch = 0; ch < 2; ch++) {
++            uint32_t reg = NV_PAVS_VOICE_TAR_FCA + (uint32_t)(ch % channels) * 4;
++            int16_t fc = (int16_t)voice_get_mask(d, v, reg, NV_PAVS_VOICE_TAR_FCA_FC0);
++            int16_t g = (int16_t)voice_get_mask(d, v, reg, NV_PAVS_VOICE_TAR_FCA_FC1);
++            float gain = g / 8192.0f;
++            float *h = d->vp.filters[v].peq[ch];
++            float half, w, alpha, a0, b0, a1, a2;
++            if (g == 0)
++                continue;
++            half = clampf(powf(2.0f, fc / 4096.0f) * 0.5f, 1e-5f, 0.999f);
++            w = 2.0f * asinf(half);
++            alpha = sinf(w) / (2.0f * (float)(1 << qbits));
++            a0 = 1.0f + alpha;
++            b0 = alpha / a0;                  /* b1 = 0, b2 = -b0 */
++            a1 = -2.0f * cosf(w) / a0;
++            a2 = (1.0f - alpha) / a0;
++            for (int i = 0; i < NUM_SAMPLES_PER_FRAME; i++) {
++                float x = samples[i][ch];
++                float y = b0 * (x - h[1]) - a1 * h[2] - a2 * h[3];
++                h[1] = h[0]; h[0] = x;
++                h[3] = h[2]; h[2] = y;
++                samples[i][ch] = fminf(fmaxf(x + gain * y, -1.0f), 1.0f);
+             }
          }
      }
- 
-@@ -1720,8 +1734,17 @@ static void voice_process(MCPXAPUState *d,
+@@ -1720,8 +1782,17 @@ static void voice_process(MCPXAPUState *d,
      for (int b = 0; b < 8; b++) {
          float g = ea_value;
          float hr;
@@ -706,7 +853,7 @@ index 2f74341..90e5375 100644
          } else {
              hr = (float)(1 << d->vp.submix_headroom[bin[b]]);
          }
-@@ -1737,7 +1760,7 @@ static void voice_process(MCPXAPUState *d,
+@@ -1737,7 +1808,7 @@ static void voice_process(MCPXAPUState *d,
          f->gain_prev[b] = g;
          for (int i = 0; i < NUM_SAMPLES_PER_FRAME; i++) {
              mixbins[bin[b]][i] +=
@@ -715,7 +862,7 @@ index 2f74341..90e5375 100644
          }
      }
      d->vp.filters[v].gain_valid = true;
-@@ -1797,6 +1820,126 @@ static void vp_trace_positions(MCPXAPUState *d)
+@@ -1797,6 +1868,126 @@ static void vp_trace_positions(MCPXAPUState *d)
      }
  }
  
@@ -842,7 +989,7 @@ index 2f74341..90e5375 100644
  void mcpx_apu_vp_frame(MCPXAPUState *d,
                          float mixbins[NUM_MIXBINS][NUM_SAMPLES_PER_FRAME])
  {
-@@ -1804,6 +1947,7 @@ void mcpx_apu_vp_frame(MCPXAPUState *d,
+@@ -1804,6 +1995,7 @@ void mcpx_apu_vp_frame(MCPXAPUState *d,
       * after the voice trapped last time. */
      uint16_t first_idle = 0xFFFF, next_idle = 0xFFFF;
      bool past_last = d->vp.idle_trap_last == 0xFFFF;
@@ -850,7 +997,7 @@ index 2f74341..90e5375 100644
  
      memset(d->vp.sample_buf, 0, sizeof(d->vp.sample_buf));
  
-@@ -1814,6 +1958,7 @@ void mcpx_apu_vp_frame(MCPXAPUState *d,
+@@ -1814,6 +2006,7 @@ void mcpx_apu_vp_frame(MCPXAPUState *d,
          next = voice_list_regs[list].next;
  
          d->regs[current] = d->regs[top];
@@ -858,7 +1005,7 @@ index 2f74341..90e5375 100644
          uint16_t prev = 0xFFFF;
  
          for (int i = 0; d->regs[current] != 0xFFFF; i++) {
-@@ -1823,6 +1968,22 @@ void mcpx_apu_vp_frame(MCPXAPUState *d,
+@@ -1823,6 +2016,22 @@ void mcpx_apu_vp_frame(MCPXAPUState *d,
              }
  
              uint16_t v = (uint16_t)d->regs[current];
@@ -881,7 +1028,7 @@ index 2f74341..90e5375 100644
              d->regs[next] = voice_get_mask(d, v, NV_PAVS_VOICE_TAR_PITCH_LINK,
                                 NV_PAVS_VOICE_TAR_PITCH_LINK_NEXT_VOICE_HANDLE);
              bool idle = !voice_get_mask(d, v, NV_PAVS_VOICE_PAR_STATE,
-@@ -1838,11 +1999,15 @@ void mcpx_apu_vp_frame(MCPXAPUState *d,
+@@ -1838,13 +2047,44 @@ void mcpx_apu_vp_frame(MCPXAPUState *d,
               * reached, the idle voices behind it never reported, and the
               * title spun waiting on one of them (JSRF froze after minutes of
               * play, voice 0x17 behind 0x13 in the 3D list). An idle one is
@@ -896,11 +1043,41 @@ index 2f74341..90e5375 100644
              if (d->regs[next] == v) {
                  d->regs[next] = 0xFFFF;
 -                if (idle) {
+-                    static unsigned healed;
 +                {
-                     static unsigned healed;
++                    static unsigned healed, skipped;
++                    uint32_t now_prev;
                      AcquireSRWLockExclusive(&s_fe_lock);
++                    /* DirectSound takes a voice out by pointing the one before
++                     * past it, then linking it to itself; the walk can reach
++                     * it in between. If the voice before no longer points at
++                     * it, it is out already: walk on from where that voice
++                     * points now. Cutting the list there (as before) dropped
++                     * every voice after it, and a voice DirectSound linked in
++                     * meanwhile with it -- "fell out of the list", put back by
++                     * guesswork in vp_orphans (Swords to a Gunfight 2 froze
++                     * with DirectSound's heap free list looped). While the
++                     * front end is trapped, DirectSound's handler may be
++                     * halfway through its links: end the walk, write nothing. */
++                    now_prev = prev == 0xFFFF ? d->regs[top]
++                             : voice_get_mask(d, prev, NV_PAVS_VOICE_TAR_PITCH_LINK,
++                                              NV_PAVS_VOICE_TAR_PITCH_LINK_NEXT_VOICE_HANDLE);
++                    if (fe_trapped(d)) {
++                        ReleaseSRWLockExclusive(&s_fe_lock);
++                        break;
++                    }
++                    if (now_prev != v) {
++                        ReleaseSRWLockExclusive(&s_fe_lock);
++                        if (++skipped <= 5)
++                            fprintf(stderr, "[APU] list %d: voice %04X was taken out while walked:"
++                                            " on from %04X (%u)\n", list, v, (unsigned)now_prev, skipped);
++                        d->regs[current] = now_prev;
++                        continue;
++                    }
                      if (voice_get_mask(d, v, NV_PAVS_VOICE_TAR_PITCH_LINK,
-@@ -1854,9 +2019,9 @@ void mcpx_apu_vp_frame(MCPXAPUState *d,
+                                        NV_PAVS_VOICE_TAR_PITCH_LINK_NEXT_VOICE_HANDLE) == v) {
+                         if (prev == 0xFFFF)
+@@ -1854,9 +2094,9 @@ void mcpx_apu_vp_frame(MCPXAPUState *d,
                                             NV_PAVS_VOICE_TAR_PITCH_LINK_NEXT_VOICE_HANDLE,
                                             0xFFFF);
                          if (++healed <= 20)
@@ -912,7 +1089,7 @@ index 2f74341..90e5375 100644
                      }
                      ReleaseSRWLockExclusive(&s_fe_lock);
                      break;
-@@ -1881,6 +2046,8 @@ void mcpx_apu_vp_frame(MCPXAPUState *d,
+@@ -1881,6 +2121,8 @@ void mcpx_apu_vp_frame(MCPXAPUState *d,
          }
      }
  
@@ -921,7 +1098,7 @@ index 2f74341..90e5375 100644
      /* One trap at a time: a second idle voice in the same frame would
       * overwrite FEDECPARAM before the ISR has read the first; the rest trap
       * on later frames, once the ISR has resumed the front end. Each frame
-@@ -1969,6 +2136,7 @@ void mcpx_apu_vp_reset(MCPXAPUState *d)
+@@ -1969,6 +2211,7 @@ void mcpx_apu_vp_reset(MCPXAPUState *d)
      memset(d->vp.submix_headroom, 0, sizeof(d->vp.submix_headroom));
      memset((void *)d->vp.voice_locked, 0, sizeof(d->vp.voice_locked));
      d->vp.idle_trap_last = 0xFFFF;
