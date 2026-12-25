@@ -9,7 +9,7 @@
 
 <p align="center">
   <a href="https://github.com/AsukaNeo/titanium-legion/releases"><img alt="Preview builds" src="https://img.shields.io/github/v/release/AsukaNeo/titanium-legion?include_prereleases&label=preview&color=E8A020"></a>
-  <img alt="Status: alpha, in progress" src="https://img.shields.io/badge/status-alpha%2C%20in%20progress-orange">
+  <img alt="Status: beta, in progress" src="https://img.shields.io/badge/status-beta%2C%20in%20progress-orange">
   <img alt="Platform: Windows" src="https://img.shields.io/badge/platform-Windows-blue">
   <img alt="Original: Xbox" src="https://img.shields.io/badge/original-Xbox-107C10">
   <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-lightgrey"></a>
@@ -30,9 +30,9 @@
 </p>
 
 > [!WARNING]
-> **This is an in-progress alpha, not a finished port.** The first mission plays
-> on a normal controller, but expect rough edges: the frame rate dips into the
-> low 20s, and only one person has played it by hand, on one controller. Things
+> **This is an in-progress beta, not a finished port.** The first mission plays
+> on a normal controller, but the later ones have only been started, not played
+> through, and only one person has played it by hand, on one controller. Things
 > will change, break and get fixed from one build to the next. If you try it, please
 > [open an issue](https://github.com/AsukaNeo/titanium-legion/issues) for
 > anything you hit.
@@ -58,14 +58,16 @@ the next sortie: walking, aiming, the weapons, movies and the dialogue boxes.
 - Up to 8x the Xbox resolution, with the cockpit's depth, shadows and HUD lines
 - The game's 30 fps, with frame generation up to your display's refresh rate
 - Anisotropic filtering, sharpening, SMAA or FXAA, AMD FSR 1 and HUD upscaling
-- A wider cockpit (3:2), and an **Outside view** setting that shows more through the windshield
+- A widescreen cockpit that fills a 16:9 screen, with a wider windshield that shows more of the battlefield, and wider still with **Outside view**
+- Thicker HUD lines that are easier to read, and a **Cockpit zoom**
 - Easy Pilot: the cockpit on a normal pad and the keyboard (below)
 - Saves in a `saves` folder next to the exe
 
 ### In progress and known issues
 
-- The frame rate is about 25-30 in the cockpit, dipping into the low 20s
-- Only Mission 00 has really been played
+- The frame rate is about 30 in the cockpit; it hasn't been measured in a heavy fight
+- Only Mission 00 has really been played. About a dozen later missions have been started and looked at, not finished
+- With the wider windshield, the HUD and the centre monitors are stretched sideways (Windshield spread: Off undoes it)
 - Hand-tested by one person on one controller
 - The original Steel Battalion controller isn't supported yet
 - It has only been tested on an NVIDIA GeForce RTX 5080. Reports from other graphics cards are very welcome.

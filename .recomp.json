@@ -33,5 +33,5 @@
     "Hand-testing the pad and keyboard mapping",
     "Supporting the original controller and HOTAS-style setups"
   ],
-  "notes": "Pre-alpha. Keyboard and gamepad first; support for the original controller or HOTAS-style setups is a later goal. Campaign reaches Mission 00: the cockpit start-up, walking, the main monitor's view and combat work, and the mission plays through to the story scenes, at about 30 fps with everything on the GPU. Not playable yet: the controls have only been driven by script."
+  "notes": "Beta (0.4). Keyboard and gamepad first; support for the original controller or HOTAS-style setups is a later goal. Mission 00 plays through to the story scenes at about 30 fps with everything on the GPU, with a widescreen cockpit. Later missions start, but have not been played through."
 }

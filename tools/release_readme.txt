@@ -3,9 +3,9 @@ A recompilation of Steel Battalion for the original Xbox, running natively on
 Windows.
 https://github.com/AsukaNeo/titanium-legion
 
-This is an ALPHA of a port that is still in progress. The first
-mission plays on a normal pad, but expect problems, and expect things to change
-from one build to the next. Report them at
+This is a BETA of a port that is still in progress. The first mission plays on
+a normal pad; later ones have only been started, not played through. Expect
+problems, and expect things to change from one build to the next. Report them at
 https://github.com/AsukaNeo/titanium-legion/issues (describe what happened, and
 attach xbox_kernel.log from this folder; never attach game files).
 
@@ -53,18 +53,24 @@ AIMING
   acceleration.
 
 KNOWN PROBLEMS
-  - The frame rate is about 25-30 in the cockpit and can drop to the low 20s.
+  - The frame rate is about 30 in the cockpit; it hasn't been measured in a
+    heavy fight.
   - Only Mission 00 has really been played, by one person on one controller.
     The original Steel Battalion controller isn't supported yet.
+  - With the wider windshield, the HUD and the centre monitors are stretched
+    sideways. Windshield spread: Off undoes it.
+  - The cockpit looks squashed for about a second after you eject.
 
 SETTINGS AND SAVES
   - F10: settings, with Exit to Windows. F11 or Alt+Enter: windowed / full
     screen. F12: screenshot.
   - Renderer: Vulkan (the default) or Direct3D 11 on the GPU, or Software.
-  - Widescreen (Settings > Display): the cockpit is drawn wider, to 3:2, as far
-    as its model goes (a 16:9 screen keeps thin bars at the sides); menus and
-    films stay 4:3. Outside view: Wider shows more of the battlefield through
-    the windshield.
+  - Widescreen (Settings > Display): the cockpit fills a 16:9 screen; menus and
+    films stay 4:3. Windshield spread (Off, Some, Full) sets how far the side
+    panels move out. Outside view shows more of the battlefield, up to 80%
+    wider, from the next sortie. Cockpit zoom makes the main screen bigger.
+  - Line width (Settings > Graphics): how thick the HUD's lines are.
+  - Skip intro movies: off unless you turn it on.
   - PlayStation pads: the on-screen prompts name their buttons.
   - titaniumlegion.ini, next to the exe, holds the settings. Delete it to go
     back to the defaults.
