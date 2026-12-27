@@ -132,6 +132,8 @@ static int tl_find_game_dir(void)
 static void tl_default_env(void)
 {
     static const char *const defaults[][2] = {
+        /* The GPU thread rests when idle: a seventh of a core less in missions. */
+        { "RECOMP_GPU_IDLE",        "1" },
         { "RECOMP_GDLOCK",          "1" },   /* ISR/DPC vs raised IRQL */
         /* One guest thread at a time, as on the console's single CPU: the
          * loading-screen thread runs below normal priority and must not draw
