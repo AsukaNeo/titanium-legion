@@ -98,7 +98,7 @@ program. You can check your copy before downloading:
    progress, so expect the next one to change things.
 2. Run `titanium_legion.exe` and point it at your disc image or `default.xbe`,
    or drop either onto the exe. It checks that it's the right release first.
-3. You'll land on the title card: Play, Easy Pilot, Settings or Exit.
+3. You'll land on the title card: choose Play. Easy Pilot is on or off there too.
 
 ## Easy Pilot
 
