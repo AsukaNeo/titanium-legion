@@ -68,7 +68,8 @@ set(TL_VERSION "dev" CACHE STRING "Version shown on the launcher")
 target_compile_definitions(${PROJECT_NAME} PRIVATE TL_VERSION="${TL_VERSION}")
 
 # The project art, embedded (src/titanium_legion.rc.in).
-set(TL_OVERLAY_LOGO "${CMAKE_CURRENT_SOURCE_DIR}/assets/titanium-legion-logo.png")
+set(TL_OVERLAY_LOGO "${CMAKE_CURRENT_SOURCE_DIR}/assets/titanium-legion-logo-credit.png")
+set(TL_TITLE_CARD "${CMAKE_CURRENT_SOURCE_DIR}/assets/titanium-legion-logo.png")
 set(TL_TITLE_MARK "${CMAKE_CURRENT_SOURCE_DIR}/assets/asukaneo-mark.png")
 set(TL_THEME "${CMAKE_CURRENT_SOURCE_DIR}/assets/titanium-legion-theme.txt")
 set(TL_ICON "${CMAKE_CURRENT_SOURCE_DIR}/assets/titanium-legion.ico")

@@ -28781,7 +28781,7 @@ index 0000000..3b3cdad
 +#endif
 +#endif
 diff --git a/src/video/fb_present.c b/src/video/fb_present.c
-index cee70c0..18a944c 100644
+index cee70c0..5179bd9 100644
 --- a/src/video/fb_present.c
 +++ b/src/video/fb_present.c
 @@ -7,28 +7,92 @@
@@ -29067,7 +29067,7 @@ index cee70c0..18a944c 100644
          memcpy(dst, s_present[s_present_idx],
                 (size_t)s_fb_width * s_fb_height * 4);
          copied = 1;
-@@ -241,76 +311,578 @@ void xbox_FramebufferWindowFrameStats(uint32_t draws)
+@@ -241,76 +311,582 @@ void xbox_FramebufferWindowFrameStats(uint32_t draws)
      InterlockedExchange(&s_frame_draws, (LONG)draws);
  }
  
@@ -29571,6 +29571,10 @@ index cee70c0..18a944c 100644
 +} s_title_opt;
 +
 +static void ov_mouse(HWND hwnd, int x, int y, int button);
++/* Where the pointer was. Windows sends a move when a window opens under a
++ * resting pointer; that one must not pick a row. */
++static POINT s_mouse_at;
++static int   s_mouse_seen;
 +
 +/* Borderless fullscreen on the window's monitor, and back to the window it
 + * was. Not exclusive fullscreen: Alt+Tab and a second monitor keep working,
@@ -29698,7 +29702,7 @@ index cee70c0..18a944c 100644
          /* RECOMP_KEY_TRACE: each key as it arrives, edge-triggered.
           *
           * The obvious diagnostic -- sampling which keys are held, once a
-@@ -332,43 +904,23 @@ static LRESULT CALLBACK fb_wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
+@@ -332,43 +908,23 @@ static LRESULT CALLBACK fb_wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
      case WM_KEYUP:
      case WM_SYSKEYUP:
          xbox_InputKeySet((int)w, 0);
@@ -29753,7 +29757,7 @@ index cee70c0..18a944c 100644
      }
      return DefWindowProcA(h, m, w, l);
  }
-@@ -454,141 +1006,4005 @@ int xbox_FramebufferDumpBmp(const char *path)
+@@ -454,141 +1010,4043 @@ int xbox_FramebufferDumpBmp(const char *path)
      return 0;
  }
  
@@ -29819,6 +29823,7 @@ index cee70c0..18a944c 100644
 +    DWORD     status_until;
 +    char      fps[32];
 +    int       card;              /* the controls card is showing */
++    int       quick;             /* ...because F10 opened on it: Back closes the menu */
 +} s_ov;
 +
 +static const int s_dz_steps[] = { 0, 2000, 4000, 6000, 8000, 10000, 12000 };
@@ -29844,6 +29849,8 @@ index cee70c0..18a944c 100644
 +    s_ov.dirty = 1;
 +}
 +
++static int ov_page_rows(int page, int *rows);
++
 +static void ov_set_open(int on)
 +{
 +    if (s_launcher || on == (s_ov_open != 0))
@@ -29851,11 +29858,21 @@ index cee70c0..18a944c 100644
 -    if (cw != lw || ch != lh) {
 -        FillRect(hdc, &c, (HBRUSH)GetStockObject(BLACK_BRUSH));
 -        lw = cw; lh = ch;
--    }
++    if (on)
++        s_mouse_seen = GetCursorPos(&s_mouse_at) != 0;
++    InterlockedExchange(&s_ov_open, on);
++    s_ov.card = s_ov.quick = 0;
++    if (on && s_game_card && s_game_card()) {
++        /* A game with a controls card opens on it, as a quick reference. */
++        int rows[OV_MAX_ROWS], n = ov_page_rows(PG_CONTROLS, rows), i;
++        s_ov.page = PG_CONTROLS;
++        for (i = 0; i < n; i++)
++            if (rows[i] == OV_CARD)
++                s_ov.sel = i;
++        s_ov.card = s_ov.quick = 1;
+     }
 -    if ((long long)cw * s_fb_height <= (long long)ch * s_fb_width) {
 -        w = cw; h = (LONG)((long long)cw * s_fb_height / s_fb_width);
-+    InterlockedExchange(&s_ov_open, on);
-+    s_ov.card = 0;
 +    if (on) {
 +        xbox_InputKeysClear();
 +        xbox_InputSetSuspended(1);
@@ -30536,13 +30553,17 @@ index cee70c0..18a944c 100644
 +static void card_show(int on)
 +{
 +    s_ov.card = on;
++    s_ov.quick = 0;
 +    s_ov.dirty = 1;
 +}
 +
 +static void ov_back(void)
 +{
 +    if (s_ov.card) {
-+        card_show(0);
++        if (s_ov.quick)
++            ov_set_open(0);
++        else
++            card_show(0);
 +        return;
 +    }
 +    if (s_launcher == LAUNCHER_SETTINGS) {
@@ -30656,14 +30677,28 @@ index cee70c0..18a944c 100644
 + * it, a right-click changes it the other way. */
 +static void ov_mouse(HWND hwnd, int x, int y, int button)
 +{
-+    POINT pt;
-+    int i;
++    POINT pt, screen;
++    int i, moved;
++    GetCursorPos(&screen);          /* on screen: the window may have moved */
++    moved = s_mouse_seen && (screen.x != s_mouse_at.x || screen.y != s_mouse_at.y);
++    s_mouse_at = screen;
++    s_mouse_seen = 1;
++    if (!button && !moved)
++        return;
 +    pt.x = x;
 +    pt.y = y;
 +    if (button)
 +        ov_prompts(0);
 +    if (s_ov.card) {
-+        if (button)
++        for (i = 0; i < s_ov.ntab_hit; i++) {
++            if (button > 0 && PtInRect(&s_ov.tab_hit[i], pt) && i != s_ov.page) {
++                ov_tab(i - s_ov.page);
++                return;
++            }
++        }
++        if (button > 0 && PtInRect(&s_ov.back_hit, pt))
++            ov_back();
++        else if (button)
 +            card_show(0);
 +        return;
 +    }
@@ -30769,8 +30804,12 @@ index cee70c0..18a944c 100644
 +            }
 +            if (pressed & B) ov_back();
 +        } else if (s_ov.card) {
-+            if (pressed & (A | B))
++            if (pressed & A)
 +                card_show(0);
++            else if (pressed & B)
++                ov_back();
++            else if (s_ov.quick && (pressed & START) && !(b & BACK))
++                ov_set_open(0);
 +        } else {
 +            if (pressed & A)     ov_activate(hwnd);
 +            if ((pressed & B) || ((pressed & START) && !(b & BACK)))
@@ -31648,7 +31687,9 @@ index cee70c0..18a944c 100644
 +            int h = fh, y0 = p.bottom - foot_h + (foot_h - h) / 2, x = p.left + pad;
 +            const char *back = s_launcher ? "Back" : "Close";
 +            if (s_ov.card) {
-+                k = ui_prompt(s_ov.dc, x, y0, h, mode, UI_BTN_BACK, "Back", s_th.text, s_th.dim);
++                if (s_ov.quick)
++                    x = ui_prompt(s_ov.dc, x, y0, h, mode, UI_BTN_OK, "Settings", s_th.text, s_th.dim);
++                k = ui_prompt(s_ov.dc, x, y0, h, mode, UI_BTN_BACK, s_ov.quick ? back : "Back", s_th.text, s_th.dim);
 +            } else {
 +            x = ui_prompt(s_ov.dc, x, y0, h, mode, UI_BTN_OK, "Select", s_th.text, s_th.dim);
 +            if (s_ov.page != PG_ABOUT)
@@ -33865,7 +33906,7 @@ index cee70c0..18a944c 100644
          {
              /* One dump a few seconds in, so the title has had time to render
               * something rather than catching the first blank frame.
-@@ -599,45 +5015,93 @@ static DWORD WINAPI fb_thread(LPVOID unused)
+@@ -599,45 +5057,93 @@ static DWORD WINAPI fb_thread(LPVOID unused)
               * pushbuffer executor's own dump follows its draw surface. With
               * double buffering those are different buffers, and measuring
               * progress from the executor's dump reports a blank screen while
@@ -33979,7 +34020,7 @@ index cee70c0..18a944c 100644
      return 0;
  }
  
-@@ -645,7 +5109,7 @@ void xbox_FramebufferWindowStart(void)
+@@ -645,7 +5151,7 @@ void xbox_FramebufferWindowStart(void)
  {
      HANDLE th;
  
@@ -33988,7 +34029,7 @@ index cee70c0..18a944c 100644
          return;
      if (InterlockedCompareExchange(&s_fb_running, 1, 0) != 0)
          return;
-@@ -656,4 +5120,77 @@ void xbox_FramebufferWindowStart(void)
+@@ -656,4 +5162,77 @@ void xbox_FramebufferWindowStart(void)
          InterlockedExchange(&s_fb_running, 0);
  }
  
@@ -34083,10 +34124,10 @@ index b9b8c3e..fc9f0d6 100644
  static void publish(uint32_t bpp)
 diff --git a/src/video/fb_ui.c b/src/video/fb_ui.c
 new file mode 100644
-index 0000000..102f5dd
+index 0000000..9858295
 --- /dev/null
 +++ b/src/video/fb_ui.c
-@@ -0,0 +1,473 @@
+@@ -0,0 +1,482 @@
 +/* fb_ui.c - see fb_ui.h. GDI+ through its flat C API, declared here (the
 + * SDK's headers for it are C++ only); gdiplus.dll is part of Windows.
 + *
@@ -34497,11 +34538,20 @@ index 0000000..102f5dd
 +    {
 +        HFONT f = CreateFontA(-(int)(H * 0.065f), 0, 0, 0, FW_SEMIBOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0,
 +                              CLEARTYPE_QUALITY, 0, "Segoe UI"), old = (HFONT)SelectObject(dc, f);
++        int wide = 0;
++        SIZE sz;
 +        for (s = 0; s < 2; s++) {
 +            int k = s ? UI_PAD_START : UI_PAD_BACK;
++            if (label[k] && GetTextExtentPoint32A(dc, label[k], (int)strlen(label[k]), &sz))
++                wide += sz.cx;
++        }
++        for (s = 0; s < 2; s++) {
++            int k = s ? UI_PAD_START : UI_PAD_BACK;
++            /* Two that would touch side by side: Start's goes above its button. */
++            float y = s && wide / 2 + 4 > ax[UI_PAD_START] - ax[UI_PAD_BACK] ? -0.13f : 0.04f;
 +            if (label[k] && label[k][0])
-+                text_in(dc, label[k], (int)(ax[k] - W * 0.10f), (int)(ay[k] + H * 0.04f),
-+                        (int)(ax[k] + W * 0.10f), (int)(ay[k] + H * 0.13f), dark);
++                text_in(dc, label[k], (int)(ax[k] - W * 0.15f), (int)(ay[k] + H * y),
++                        (int)(ax[k] + W * 0.15f), (int)(ay[k] + H * (y + 0.09f)), dark);
 +        }
 +        SelectObject(dc, old);
 +        DeleteObject(f);

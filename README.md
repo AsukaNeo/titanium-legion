@@ -130,7 +130,7 @@ card, in the settings or with **F7**.
 
 Any Xbox-style controller works, and so do the DualShock 4 and DualSense, with rumble. The keyboard works too.
 
-Press **F10** at any time for the settings menu. Everything is there, including the controls for your pad or keyboard, and it's saved in `titaniumlegion.ini` next to the game. **F11** switches between windowed and fullscreen, and **F12** takes a screenshot. **F9** switches to the pilot view, where the main monitor fills the window.
+Press **F10** at any time. It opens on a card of the controls; A or Enter goes on to the settings. Everything is there, including the controls for your pad or keyboard, and it's saved in `titaniumlegion.ini` next to the game. **F11** switches between windowed and fullscreen, and **F12** takes a screenshot. **F9** switches to the pilot view, where the main monitor fills the window.
 
 ## If something goes wrong
 
