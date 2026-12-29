@@ -28996,7 +28996,7 @@ index 0000000..3b3cdad
 +#endif
 +#endif
 diff --git a/src/video/fb_present.c b/src/video/fb_present.c
-index cee70c0..5179bd9 100644
+index cee70c0..37e5fa5 100644
 --- a/src/video/fb_present.c
 +++ b/src/video/fb_present.c
 @@ -7,28 +7,92 @@
@@ -29972,7 +29972,7 @@ index cee70c0..5179bd9 100644
      }
      return DefWindowProcA(h, m, w, l);
  }
-@@ -454,141 +1010,4043 @@ int xbox_FramebufferDumpBmp(const char *path)
+@@ -454,141 +1010,4067 @@ int xbox_FramebufferDumpBmp(const char *path)
      return 0;
  }
  
@@ -30789,6 +30789,18 @@ index cee70c0..5179bd9 100644
 +    }
 +}
 +
++/* F10, or Back+Start: the settings, from anywhere. In play that is the menu
++ * over the game; on the title card its settings page, and back. */
++static void ov_menu_key(void)
++{
++    if (s_launcher == LAUNCHER_CARD)
++        launcher_page(LAUNCHER_SETTINGS, 0);
++    else if (s_launcher)
++        ov_back();
++    else
++        ov_set_open(!s_ov_open);
++}
++
 +static void ov_activate(HWND hwnd)
 +{
 +    if (s_ov.card || ov_current() == OV_CARD) {
@@ -30863,8 +30875,9 @@ index cee70c0..5179bd9 100644
 +static void ov_key(HWND hwnd, int vk)
 +{
 +    if (vk == VK_F10) {
++        card_sync();
 +        ov_prompts(0);
-+        ov_set_open(!s_ov_open);
++        ov_menu_key();
 +        return;
 +    }
 +    if (!s_ov_open && !s_launcher)
@@ -30944,13 +30957,16 @@ index cee70c0..5179bd9 100644
 +
 +/* The pad, read past the suspension. Back+Start opens or closes; in the
 + * menu the d-pad or left stick moves (repeating while held), A applies,
-+ * B or Start closes. On the launcher A or Start applies and B goes back. */
++ * B or Start closes. On the launcher A or Start applies and B goes back;
++ * Start counts as it is let go there, or the first half of Back+Start would
++ * press Play. */
 +static void ov_poll_pad(HWND hwnd)
 +{
 +    enum { UP = 1, DOWN = 2, LEFT = 4, RIGHT = 8, START = 0x10, BACK = 0x20,
 +           A = 0x100, B = 0x200, LB = 0x400, RB = 0x800 };
 +    static DWORD last_poll, held_since, last_repeat;
 +    static unsigned prev;
++    static int start_armed;
 +    XBOX_INPUT_STATE st;
 +    unsigned b = 0, pressed;
 +    int any = 0, i;
@@ -30987,8 +31003,11 @@ index cee70c0..5179bd9 100644
 +    if (s_launcher && !s_card_shown)
 +        prev = b;                   /* held since before the card: not a press */
 +    pressed = b & ~prev;
-+    if (!s_launcher && (b & (START | BACK)) == (START | BACK) && (pressed & (START | BACK))) {
-+        ov_set_open(!s_ov_open);
++    if ((b & (START | BACK)) == (START | BACK) && (pressed & (START | BACK))) {
++        start_armed = 0;
++        card_sync();
++        ov_prompts(1);
++        ov_menu_key();
 +        prev = b;
 +        return;
 +    }
@@ -31011,7 +31030,12 @@ index cee70c0..5179bd9 100644
 +        if (pressed & RB)    ov_tab(+1);
 +        if (pressed)         ov_prompts(1);
 +        if (s_launcher) {
-+            if (pressed & (A | START)) {
++            int start_up = start_armed && !(b & START);
++            if (start_up)
++                start_armed = 0;
++            else if (pressed & START)
++                start_armed = 1;
++            if ((pressed & A) || start_up) {
 +                /* Play: the title must not read this press as its own. */
 +                if (ov_current() == OV_PLAY)
 +                    s_ov.release_wait = 1, xbox_InputSetSuspended(1);
@@ -34121,7 +34145,7 @@ index cee70c0..5179bd9 100644
          {
              /* One dump a few seconds in, so the title has had time to render
               * something rather than catching the first blank frame.
-@@ -599,45 +5057,93 @@ static DWORD WINAPI fb_thread(LPVOID unused)
+@@ -599,45 +5081,93 @@ static DWORD WINAPI fb_thread(LPVOID unused)
               * pushbuffer executor's own dump follows its draw surface. With
               * double buffering those are different buffers, and measuring
               * progress from the executor's dump reports a blank screen while
@@ -34235,7 +34259,7 @@ index cee70c0..5179bd9 100644
      return 0;
  }
  
-@@ -645,7 +5151,7 @@ void xbox_FramebufferWindowStart(void)
+@@ -645,7 +5175,7 @@ void xbox_FramebufferWindowStart(void)
  {
      HANDLE th;
  
@@ -34244,7 +34268,7 @@ index cee70c0..5179bd9 100644
          return;
      if (InterlockedCompareExchange(&s_fb_running, 1, 0) != 0)
          return;
-@@ -656,4 +5162,77 @@ void xbox_FramebufferWindowStart(void)
+@@ -656,4 +5186,77 @@ void xbox_FramebufferWindowStart(void)
          InterlockedExchange(&s_fb_running, 0);
  }
  
