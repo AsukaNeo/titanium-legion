@@ -28943,10 +28943,10 @@ index 0000000..ec52d5b
 +#endif
 diff --git a/src/video/fb_game.h b/src/video/fb_game.h
 new file mode 100644
-index 0000000..3b3cdad
+index 0000000..f706870
 --- /dev/null
 +++ b/src/video/fb_game.h
-@@ -0,0 +1,48 @@
+@@ -0,0 +1,60 @@
 +/* fb_game.h - a title's own rows in the shared settings menu (fb_present.c).
 + *
 + * A choice is a row of named values in the Controls category, saved to the
@@ -28978,6 +28978,18 @@ index 0000000..3b3cdad
 + * from the environment or the ini and calls set() before returning. */
 +void xbox_FbAddChoice(const FbGameChoice *c);
 +
++/* A row that opens a web page: a setup guide, a driver. It takes the group of
++ * one of the title's choices to sit under it, and that group then comes after
++ * the controls card, in one piece. */
++typedef struct FbGameLink {
++    const char *label, *group, *help;
++    const char *action;         /* shown on the right: "Open" */
++    const char *url;            /* https only */
++} FbGameLink;
++
++/* Add a link (up to four; the struct is kept, not copied). */
++void xbox_FbAddLink(const FbGameLink *l);
++
 +/* A controls card: the title over the pad, what each UI_PAD_* part does
 + * (fb_ui.h; NULL for nothing), and a line or two under it ('\n' between). */
 +typedef struct FbControlsCard {
@@ -28996,7 +29008,7 @@ index 0000000..3b3cdad
 +#endif
 +#endif
 diff --git a/src/video/fb_present.c b/src/video/fb_present.c
-index cee70c0..37e5fa5 100644
+index cee70c0..2e3caa1 100644
 --- a/src/video/fb_present.c
 +++ b/src/video/fb_present.c
 @@ -7,28 +7,92 @@
@@ -29103,7 +29115,7 @@ index cee70c0..37e5fa5 100644
  /* Which keys are down, for the pad stand-in in src/input: this window
   * records them in the shared key table (src/input/keyboard.c).
   *
-@@ -37,16 +101,34 @@
+@@ -37,16 +101,35 @@
   * drawing through GDI never sees it change. The window that has the focus
   * is the thing that receives the keys, so that is what has to remember
   * them. */
@@ -29119,6 +29131,7 @@ index cee70c0..37e5fa5 100644
 +#include <shellapi.h>
 +#include "fb_ui.h"
 +#include "fb_game.h"
++#include "../platform/recomp_exit_hook.h"
 +
 +#include <ctype.h>
 +
@@ -29144,7 +29157,7 @@ index cee70c0..37e5fa5 100644
  static uint32_t      s_fb_va, s_fb_pitch, s_fb_width = 640, s_fb_height = 480;
  static uint32_t     *s_rgb;           /* converted 32-bit copy for GDI */
  
-@@ -65,68 +147,52 @@ static uint32_t     *s_present[2];
+@@ -65,68 +148,52 @@ static uint32_t     *s_present[2];
  static LONG          s_present_idx = -1;   /* -1 until the first flip */
  static SRWLOCK       s_present_lock = SRWLOCK_INIT;
  
@@ -29259,7 +29272,7 @@ index cee70c0..37e5fa5 100644
  }
  
  void xbox_FramebufferWindowSet(uint32_t fb_va, uint32_t pitch)
-@@ -201,16 +267,20 @@ void xbox_FramebufferWindowPresent(uint32_t fb_va, uint32_t pitch)
+@@ -201,16 +268,20 @@ void xbox_FramebufferWindowPresent(uint32_t fb_va, uint32_t pitch)
              memset(dst, 0, (size_t)s_fb_width * 4);
          }
      }
@@ -29282,7 +29295,7 @@ index cee70c0..37e5fa5 100644
          memcpy(dst, s_present[s_present_idx],
                 (size_t)s_fb_width * s_fb_height * 4);
          copied = 1;
-@@ -241,76 +311,582 @@ void xbox_FramebufferWindowFrameStats(uint32_t draws)
+@@ -241,76 +312,582 @@ void xbox_FramebufferWindowFrameStats(uint32_t draws)
      InterlockedExchange(&s_frame_draws, (LONG)draws);
  }
  
@@ -29917,7 +29930,7 @@ index cee70c0..37e5fa5 100644
          /* RECOMP_KEY_TRACE: each key as it arrives, edge-triggered.
           *
           * The obvious diagnostic -- sampling which keys are held, once a
-@@ -332,43 +908,23 @@ static LRESULT CALLBACK fb_wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
+@@ -332,43 +909,23 @@ static LRESULT CALLBACK fb_wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
      case WM_KEYUP:
      case WM_SYSKEYUP:
          xbox_InputKeySet((int)w, 0);
@@ -29972,7 +29985,7 @@ index cee70c0..37e5fa5 100644
      }
      return DefWindowProcA(h, m, w, l);
  }
-@@ -454,141 +1010,4067 @@ int xbox_FramebufferDumpBmp(const char *path)
+@@ -454,190 +1011,4211 @@ int xbox_FramebufferDumpBmp(const char *path)
      return 0;
  }
  
@@ -29994,12 +30007,15 @@ index cee70c0..37e5fa5 100644
 +       OV_ANISO, OV_SHARPEN, OV_FXAA, OV_FRAMEGEN, OV_FPS,
 +       OV_RUMBLE, OV_DEADZONE, OV_SQUARE, OV_PSPADS, OV_VOLUME, OV_SKIPINTRO, OV_SCREENSHOT, OV_SAVE, OV_RESTART, OV_EXIT, OV_CLOSE,
 +       OV_PLAY, OV_SETTINGS, OV_BACK, OV_TITLE_OPT, OV_UISCALE, OV_LINEW, OV_BRIGHT, OV_UPDATE, OV_UPDATES, OV_ABOUT, OV_ABOUTBACK, OV_PORTS, OV_ABOUT0, OV_ABOUTLAST = OV_ABOUT0 + FB_ABOUT_MAX_ROWS - 1,
-+       OV_GAME0, OV_GAMELAST = OV_GAME0 + 7, OV_CARD, OV_ITEMS };
++       OV_GAME0, OV_GAMELAST = OV_GAME0 + 7, OV_CARD,
++       OV_LINK0, OV_LINKLAST = OV_LINK0 + 3, OV_ITEMS };
 +#define OV_MAX_ROWS 40
 +
 +/* The title's own rows (fb_game.h): its choices and its controls card. */
 +static const FbGameChoice *s_game[8];
 +static int s_ngame;
++static const FbGameLink *s_link[4];
++static int s_nlink;
 +static const FbControlsCard *(*s_game_card)(void);
 +static const char *s_card_label, *s_card_help;
 +
@@ -30217,6 +30233,8 @@ index cee70c0..37e5fa5 100644
 +        rows[n++] = OV_GAME0 + i;
 +    if (s_game_card)
 +        rows[n++] = OV_CARD;
++    for (i = 0; i < s_nlink; i++)
++        rows[n++] = OV_LINK0 + i;
 +    if (xbox_PathHasIntroMovies())
 +        rows[n++] = OV_SKIPINTRO;
 +    rows[n++] = OV_UPDATES;
@@ -30251,7 +30269,7 @@ index cee70c0..37e5fa5 100644
 +        if (i >= OV_GAME0 && i <= OV_GAMELAST && i - OV_GAME0 < s_ngame
 +                && !strcmp(s_game[i - OV_GAME0]->group, "View"))
 +            return PG_DISPLAY;
-+        if ((i >= OV_GAME0 && i <= OV_GAMELAST) || i == OV_CARD)
++        if ((i >= OV_GAME0 && i <= OV_GAMELAST) || i == OV_CARD || (i >= OV_LINK0 && i <= OV_LINKLAST))
 +            return PG_CONTROLS;
 +        return PG_SYSTEM;
      }
@@ -30260,6 +30278,16 @@ index cee70c0..37e5fa5 100644
 -        const char *fs = getenv("RECOMP_FULLSCREEN");
 -        if (fs && *fs && *fs != '0')
 -            fb_toggle_fullscreen(hwnd);
++}
++
++/* A choice whose group has links: the two go together, after the card. */
++static int ov_game_linked(int k)
++{
++    int j;
++    for (j = 0; j < s_nlink; j++)
++        if (!strcmp(s_link[j]->group, s_game[k]->group))
++            return 1;
++    return 0;
 +}
 +
 +/* Where a row sits in its category, so each group's rows come together. */
@@ -30275,7 +30303,9 @@ index cee70c0..37e5fa5 100644
 +            && !strcmp(s_game[i - OV_GAME0]->group, "View"))
 +        return ov_rank(OV_SCALE) + 1 + (i - OV_GAME0);  /* after the screen shape rows */
 +    if (i >= OV_GAME0 && i <= OV_GAMELAST)      /* the title's first, at the top */
-+        return -100 + (i - OV_GAME0);
++        return (i - OV_GAME0 < s_ngame && ov_game_linked(i - OV_GAME0) ? -40 : -100) + (i - OV_GAME0);
++    if (i >= OV_LINK0 && i <= OV_LINKLAST)
++        return -30 + (i - OV_LINK0);
 +    if (i == OV_CARD)
 +        return -50;
 +    for (k = 0; k < (int)(sizeof order / sizeof order[0]); k++)
@@ -30341,6 +30371,35 @@ index cee70c0..37e5fa5 100644
 -        while (PeekMessageA(&msg, NULL, 0, 0, PM_REMOVE)) {
 -            TranslateMessage(&msg);
 -            DispatchMessageA(&msg);
+-        }
+-        if (s_rgb && fb_copy_presented_frame(s_rgb)) {
+-            /* A finished frame, published by the flip. Copied into s_rgb so
+-             * the dump path and GDI see one consistent image even if the
+-             * next flip lands mid-blit. */
+-            if (!fb_pinned)
+-                fb_overlay();
+-            paced = fb_show(hwnd, hdc, &bi);
+-        } else if (s_fb_va && s_fb_pitch && s_rgb) {
+-            /* No flip yet, or pinned with RECOMP_FB_VA: read guest memory as
+-             * before, which is also what a title that never flips needs. */
+-            const uint8_t *src =
+-                (const uint8_t *)((uintptr_t)s_fb_va + xbox_GetMemoryOffset());
+-            fb_convert(src, s_fb_pitch / s_fb_width);
+-            if (!fb_pinned)
+-                fb_overlay();
+-            paced = fb_show(hwnd, hdc, &bi);
+-        }
+-        {
+-            /* One dump a few seconds in, so the title has had time to render
+-             * something rather than catching the first blank frame.
+-             *
+-             * RECOMP_FB_WINDOW_DUMP_EVERY=<frames> dumps repeatedly instead.
+-             * This window follows the address AvSetDisplayMode gave, which is
+-             * what the CRTC scans and therefore what a person sees; the
+-             * pushbuffer executor's own dump follows its draw surface. With
+-             * double buffering those are different buffers, and measuring
+-             * progress from the executor's dump reports a blank screen while
+-             * the window is showing the title's logo. Ask the window. */
 +static const char *scale_name(int s)
 +{
 +    return s == SCALE_INTEGER ? "integer" : s == SCALE_STRETCH ? "stretch"
@@ -30368,6 +30427,11 @@ index cee70c0..37e5fa5 100644
 +    if (i == OV_CARD) {
 +        *label = s_card_label ? s_card_label : "Controls reference";
 +        snprintf(value, n, "Show");
++        return;
++    }
++    if (i >= OV_LINK0 && i <= OV_LINKLAST) {
++        *label = s_link[i - OV_LINK0]->label;
++        snprintf(value, n, "%s", s_link[i - OV_LINK0]->action);
 +        return;
 +    }
 +    static const char *const labels[OV_ITEMS] = {
@@ -30540,14 +30604,7 @@ index cee70c0..37e5fa5 100644
 +            if (gv >= 0 && gv < s_game[k]->count)
 +                ok &= WritePrivateProfileStringA(s_game[k]->section, s_game[k]->key,
 +                                                 s_game[k]->values[gv], s_ini);
-         }
--        if (s_rgb && fb_copy_presented_frame(s_rgb)) {
--            /* A finished frame, published by the flip. Copied into s_rgb so
--             * the dump path and GDI see one consistent image even if the
--             * next flip lands mid-blit. */
--            if (!fb_pinned)
--                fb_overlay();
--            paced = fb_show(hwnd, hdc, &bi);
++        }
 +    }
 +    if (ok) {
 +        char msg[160];
@@ -30765,6 +30822,15 @@ index cee70c0..37e5fa5 100644
 +        ov_status("Opened in your browser");
 +}
 +
++/* A title's link row. With no browser to take it, the address itself. */
++static void link_open(HWND hwnd, const char *url)
++{
++    if (s_is_fullscreen)
++        ShowWindow(hwnd, SW_MINIMIZE);
++    ov_status((INT_PTR)ShellExecuteA(NULL, "open", url, NULL, NULL, SW_SHOWNORMAL) > 32
++                  ? "Opened in your browser" : url);
++}
++
 +static void card_show(int on)
 +{
 +    s_ov.card = on;
@@ -30809,6 +30875,10 @@ index cee70c0..37e5fa5 100644
 +    }
 +    if (ov_current() >= OV_ABOUT0 && ov_current() <= OV_ABOUTLAST) {
 +        about_open(hwnd, ov_current() - OV_ABOUT0);
++        return;
++    }
++    if (ov_current() >= OV_LINK0 && ov_current() <= OV_LINKLAST) {
++        link_open(hwnd, s_link[ov_current() - OV_LINK0]->url);
 +        return;
 +    }
 +    if (ov_current() == OV_ABOUT || ov_current() == OV_ABOUTBACK) {
@@ -31393,6 +31463,8 @@ index cee70c0..37e5fa5 100644
 +        return s_game[i - OV_GAME0]->group;
 +    if (i == OV_CARD)
 +        return s_ngame ? s_game[0]->group : "Layout";
++    if (i >= OV_LINK0 && i <= OV_LINKLAST)
++        return s_link[i - OV_LINK0]->group;
 +    switch (i) {
 +    case OV_FULLSCREEN:
 +        return "Window";
@@ -31430,6 +31502,8 @@ index cee70c0..37e5fa5 100644
 +        return s_game[i - OV_GAME0]->help;
 +    if (i == OV_CARD)
 +        return s_card_help ? s_card_help : "What each button does.";
++    if (i >= OV_LINK0 && i <= OV_LINKLAST)
++        return s_link[i - OV_LINK0]->help;
 +    switch (i) {
 +    case OV_FULLSCREEN: return "Fills the screen at the desktop's resolution. Alt+Enter or F11 also switch.";
 +    case OV_VSYNC:      return "Wait for the display between frames: no tearing, slightly more input lag.";
@@ -31883,7 +31957,8 @@ index cee70c0..37e5fa5 100644
 +                SetRect(&r, t.right - sh * 2, t.top + (row - sh) / 2, t.right, t.top + (row - sh) / 2 + sh);
 +                ui_switch(s_ov.dc, &r, value[1] == 'n', s_th.accent, ov_mix(s_th.dim, s_th.panel, 35));
 +            } else if (value[0]) {
-+                int arrows = sel && !(rows[i] >= OV_ABOUT0 && rows[i] <= OV_ABOUTLAST) && rows[i] != OV_CARD;
++                int arrows = sel && !(rows[i] >= OV_ABOUT0 && rows[i] <= OV_ABOUTLAST) && rows[i] != OV_CARD
++                             && !(rows[i] >= OV_LINK0 && rows[i] <= OV_LINKLAST);
 +                snprintf(shown, sizeof shown, arrows ? "\x8B  %s  \x9B" : "%s", value);
 +                ov_text(shown, t, DT_RIGHT, sel ? s_th.hot : s_th.value);
 +            }
@@ -32001,6 +32076,12 @@ index cee70c0..37e5fa5 100644
 +    s_game[s_ngame++] = c;
 +    c->set(v);
 +    fprintf(stderr, "  [FBWIN] %s: %s\n", c->label, c->names[v]);
++}
++
++void xbox_FbAddLink(const FbGameLink *l)
++{
++    if (l && s_nlink < 4 && l->url && !strncmp(l->url, "https://", 8))
++        s_link[s_nlink++] = l;
 +}
 +
 +void xbox_FbSetControlsCard(const FbControlsCard *(*card)(void),
@@ -34038,15 +34119,12 @@ index cee70c0..37e5fa5 100644
 +             * the dump path and the presenter see one consistent image even
 +             * if the next flip lands mid-upload. */
 +            have = 1;
-         } else if (s_fb_va && s_fb_pitch && s_rgb) {
-             /* No flip yet, or pinned with RECOMP_FB_VA: read guest memory as
-              * before, which is also what a title that never flips needs. */
-             const uint8_t *src =
-                 (const uint8_t *)((uintptr_t)s_fb_va + xbox_GetMemoryOffset());
-             fb_convert(src, s_fb_pitch / s_fb_width);
--            if (!fb_pinned)
--                fb_overlay();
--            paced = fb_show(hwnd, hdc, &bi);
++        } else if (s_fb_va && s_fb_pitch && s_rgb) {
++            /* No flip yet, or pinned with RECOMP_FB_VA: read guest memory as
++             * before, which is also what a title that never flips needs. */
++            const uint8_t *src =
++                (const uint8_t *)((uintptr_t)s_fb_va + xbox_GetMemoryOffset());
++            fb_convert(src, s_fb_pitch / s_fb_width);
 +            have = 1;
 +        } else if (s_launcher_used && s_rgb) {
 +            /* The launcher, or black from Play until the title's first
@@ -34093,7 +34171,7 @@ index cee70c0..37e5fa5 100644
 +            new_frame = game ? game != last_game : s_flips != last_flips;
 +            if (new_frame)
 +                last_game = game;
-         }
++        }
 +        fresh = fg_on || new_frame || resized || s_ov.dirty
 +                || xbox_PvideoChangeCount() != last_pvideo  /* a movie frame */
 +                || s_present_idx < 0 || GetTickCount() - last_draw >= 100;
@@ -34142,14 +34220,16 @@ index cee70c0..37e5fa5 100644
 +        }
 +        if (!use_d3d || !(s_cfg.vsync || (fg_on && s_fg_shown)) || !(have && fresh))
 +            Sleep(use_d3d ? 1 : 4);
-         {
-             /* One dump a few seconds in, so the title has had time to render
-              * something rather than catching the first blank frame.
-@@ -599,45 +5081,93 @@ static DWORD WINAPI fb_thread(LPVOID unused)
-              * pushbuffer executor's own dump follows its draw surface. With
-              * double buffering those are different buffers, and measuring
-              * progress from the executor's dump reports a blank screen while
--             * the window is showing the title's logo. Ask the window. */
++        {
++            /* One dump a few seconds in, so the title has had time to render
++             * something rather than catching the first blank frame.
++             *
++             * RECOMP_FB_WINDOW_DUMP_EVERY=<frames> dumps repeatedly instead.
++             * This window follows the address AvSetDisplayMode gave, which is
++             * what the CRTC scans and therefore what a person sees; the
++             * pushbuffer executor's own dump follows its draw surface. With
++             * double buffering those are different buffers, and measuring
++             * progress from the executor's dump reports a blank screen while
 +             * the window is showing the title's logo. Ask the window.
 +             *
 +             * Counted in 16 ms ticks, as when this loop slept 16 ms a turn,
@@ -34253,13 +34333,14 @@ index cee70c0..37e5fa5 100644
 +         * a freed texture list in get_texture, glow2). The logs are flushed;
 +         * nothing else needs tearing down. */
 +        fprintf(stderr, "  [FBWIN] window closed: exiting\n");
++        recomp_exit_hook_run("window");         /* TerminateProcess runs nothing else */
 +        fflush(NULL);
 +        TerminateProcess(GetCurrentProcess(), 0);
 +    }
      return 0;
  }
  
-@@ -645,7 +5175,7 @@ void xbox_FramebufferWindowStart(void)
+@@ -645,7 +5223,7 @@ void xbox_FramebufferWindowStart(void)
  {
      HANDLE th;
  
@@ -34268,7 +34349,7 @@ index cee70c0..37e5fa5 100644
          return;
      if (InterlockedCompareExchange(&s_fb_running, 1, 0) != 0)
          return;
-@@ -656,4 +5186,77 @@ void xbox_FramebufferWindowStart(void)
+@@ -656,4 +5234,77 @@ void xbox_FramebufferWindowStart(void)
          InterlockedExchange(&s_fb_running, 0);
  }
  

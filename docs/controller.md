@@ -1,6 +1,6 @@
 # The Steel Battalion controller, as the game sees it
 
-Everything here was read from the supported `default.xbe` (SHA-1
+Everything here, up to "The real one", was read from the supported `default.xbe` (SHA-1
 `338b3e10...660e`), not from the hardware or another emulator. Addresses are
 guest virtual addresses in that build.
 
@@ -155,3 +155,29 @@ brightness (0-15), for 40 slots in all. `sub_000493B0` fades the lamps.
 
 The game sends a new report when the last one has finished
 (`Status != ERROR_IO_PENDING`, 0x3E5).
+
+## The real one
+
+`src/sb_usb.c` reads the original controller through WinUSB. Unlike the rest of
+this page, these facts come from other people's work with the hardware, mostly
+the notes in [steel-battalion-bridge](https://github.com/chrissands/steel-battalion-bridge)
+(MIT); none of its code is used. We haven't had the controller to check them on.
+
+| | |
+|---|---|
+| USB id | `0A7B:D000` |
+| Reports | 26 bytes in on interrupt endpoint `0x82`, lamps out on `0x01` |
+| Axes | 10-bit, in the top of each word: `(hi << 2) | (lo >> 6)` |
+| Right pedal and tuner | byte 24 may hold both: the tuner in its low nibble |
+
+It is an XID device, not HID, so Windows has no driver for it. WinUSB comes with
+Windows and only has to be bound to it, which Zadig does; Zadig gives the device
+a new interface GUID each time, so `sb_usb.c` reads that from the device's own
+registry key. It takes the endpoints from the descriptors, not from this table.
+
+The input layout matches the one the game reads, so reports go through bit for
+bit, and the lamps go out as the 22-byte report (`00 16`, 20 bytes) the game
+builds. Nothing is scaled or calibrated on the way: the game does that itself.
+
+`tools/debug/fake_sbc.py` stands in for the controller on a pipe
+(`TL_SBC_PIPE`, development builds), to test all but the USB side.

@@ -15,6 +15,7 @@
 #include <stdlib.h>
 
 #include "sb_input.h"
+#include "sb_usb.h"
 #include "fb_game.h"                /* xboxrecomp src/video: FbControlsCard */
 #include "fb_ui.h"                  /* UI_PAD_* */
 
@@ -516,12 +517,56 @@ static void paint_corner(HDC dc, uint32_t *bits, int w, int h, int px0, int py0,
 /* The window's shape, for the windshield spread (sb_input.c). */
 volatile float tl_window_aspect;
 
+/* The same prompts for the original controller, whose panel has a control for
+ * each of them. */
+static void real_hint(const TlSbGuide *g, int lamp, char *head, size_t nh, char *how, size_t n)
+{
+    const char *s = NULL;
+    switch (g->step) {
+    case TL_STEP_HATCH:      s = "The COCKPIT HATCH button, on the right block"; break;
+    case TL_STEP_IGNITION:   s = "The IGNITION button, on the right block"; break;
+    case TL_STEP_SWITCHES:   s = "Up, one after another. One that is already up: down, then up."; break;
+    case TL_STEP_START:
+        snprintf(head, nh, "Press Start");
+        s = "The START button, on the right block";
+        break;
+    case TL_STEP_ENGINE:
+        snprintf(head, nh, "Start the engine: press Start");
+        s = "When all five bars are past the marker. Neutral, pedals up.";
+        break;
+    case TL_STEP_SHIFT:      s = "The gear lever, from N to 1"; break;
+    case TL_STEP_ACCELERATE:
+        snprintf(head, nh, "Press the accelerator to walk");
+        s = "The right pedal";
+        break;
+    default:
+        if (lamp)
+            s = "The button that is blinking";
+        break;
+    }
+    if (s)
+        snprintf(how, n, "%s", s);
+}
+
+/* For 20 seconds after it is first seen. */
+static int driver_notice(void)
+{
+    static ULONGLONG since;
+    if (tl_sbc_state() != TL_SBC_NO_DRIVER) {
+        since = 0;
+        return 0;
+    }
+    if (!since)
+        since = GetTickCount64();
+    return GetTickCount64() - since < 20000;
+}
+
 static int layer(HDC dc, uint32_t *bits, int w, int h)
 {
     static int last_key = -1, last_w, last_h, last_px, last_pw, last_mode;
     const TlSbGuide *g = tl_sb_guide();
     char head[80], how[120];
-    int key, px, py, pw, ph, mode = 0, lamp = 0;
+    int key, px, py, pw, ph, mode = 0, lamp = 0, notice = 0;
 
     if (h > 0)
         tl_window_aspect = (float)w / (float)h;
@@ -573,19 +618,28 @@ static int layer(HDC dc, uint32_t *bits, int w, int h)
             }
             break;
         }
-        if (!lamp)
+        if (g->real)
+            real_hint(g, lamp, head, sizeof head, how, sizeof how);
+        else if (!lamp)
             pad_hint(how, sizeof how);
+    }
+    /* The original controller is plugged in, but it can't work yet: say so
+     * at the menus, where there is time to do something about it. */
+    if (!head[0] && !g->card && !tl_sb_in_cockpit() && driver_notice()) {
+        notice = 1;
+        strcpy(head, "Steel Battalion controller found: it needs its driver");
+        strcpy(how, "Press F10, then Controls > Setup guide");
     }
     /* The controls on screen: 1 beside the picture, 2 in a corner. */
     xbox_FramebufferPictureRect(w, h, &px, &py, &pw, &ph);
-    if (!g->card && tl_sb_onscreen() && tl_sb_in_cockpit() && tl_sb_controls_card())
+    if (!g->card && !g->real && tl_sb_onscreen() && tl_sb_in_cockpit() && tl_sb_controls_card())
         mode = px >= 150 && px * 100 >= w * 7 ? 1 : 2;
     if (!g->card && !head[0] && !mode) {
         last_key = -1;
         return 0;
     }
     key = g->card ? 1000000 + g->classic : g->step * 2 + g->classic + 100 * g->step * 100 + g->switches * 10000 + g->ask_lamp + 1;
-    key = key * 2 + s_ps;
+    key = (key * 2 + s_ps) * 4 + (g->real != 0) * 2 + notice;
     if (key == last_key && w == last_w && h == last_h && px == last_px && pw == last_pw && mode == last_mode)
         return 1;
     last_key = key;

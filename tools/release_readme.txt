@@ -14,7 +14,8 @@ WHAT YOU NEED
     (version 1): its disc image (.iso), or its files (default.xbe and the media
     folder). Nothing from the game is included in this download.
   - Windows 10 or 11, 64-bit, and a graphics card with Vulkan 1.3 or Direct3D 11.
-  - An Xbox-style controller is recommended.
+  - An Xbox-style controller is recommended. The original controller can be
+    tried too (below).
 
 FIRST START
   1. Unzip this folder anywhere you like.
@@ -45,6 +46,16 @@ EASY PILOT (on by default)
   Hold Tab or press RB+Back for a card of every control. Settings > Controls
   has a drawn Controls reference too.
 
+THE ORIGINAL CONTROLLER (experimental)
+  Got the Steel Battalion controller and an Xbox-to-USB adapter? It needs a
+  driver set up once. In the game, press F10 and go to Controls > Steel Battalion
+  controller: "Setup guide" opens the steps and "Get the driver tool" opens the
+  free tool they use. Or go straight to them:
+    https://github.com/AsukaNeo/titanium-legion#the-original-controller
+    https://zadig.akeo.ie/
+  Only change the driver of the device with USB ID 0A7B D000.
+  Please report how it goes, with steel_battalion_controller.log from this folder.
+
 AIMING
   Aiming is tuned for a thumbstick rather than the original flight-stick lever:
   small moves stay small, and holding the stick at its edge speeds the aim up for
@@ -56,7 +67,7 @@ KNOWN PROBLEMS
   - The frame rate is about 30 in the cockpit; it hasn't been measured in a
     heavy fight.
   - Only Mission 00 has really been played, by one person on one controller.
-    The original Steel Battalion controller isn't supported yet.
+    The original Steel Battalion controller hasn't been tested on a real one.
   - With the wider windshield, the HUD and the centre monitors are stretched
     sideways. Windshield spread: Off undoes it.
   - The cockpit looks squashed for about a second after you eject.

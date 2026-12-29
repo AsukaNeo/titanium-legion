@@ -44,6 +44,7 @@ typedef struct {
     int hints;          /* prompts are on */
     int view;           /* the pilot view is on */
     int classic;        /* the controller's own layout, not the simple one */
+    int real;           /* the original controller is connected (sb_usb.c) */
 } TlSbGuide;
 
 const TlSbGuide *tl_sb_guide(void);

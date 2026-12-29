@@ -22,6 +22,7 @@
 
 <p align="center">
   <a href="#getting-started">Getting started</a>
+  &nbsp;·&nbsp; <a href="#the-original-controller">Original controller</a>
   &nbsp;·&nbsp; <a href="#controls-and-settings">Settings</a>
   &nbsp;·&nbsp; <a href="#if-something-goes-wrong">Troubleshooting</a>
   &nbsp;·&nbsp; <a href="https://github.com/AsukaNeo/titanium-legion/issues">Report a bug</a>
@@ -45,8 +46,9 @@ and about 40 buttons, including an eject button under a flip cover. **Titanium
 Legion** turns the game's own Xbox code into C and compiles it for a modern PC,
 so it runs natively, no emulator. Since few people still have that controller,
 it plays on an ordinary pad and the keyboard instead, with
-[Easy Pilot](#easy-pilot) to make the cockpit manageable. Nothing from the game
-is included here.
+[Easy Pilot](#easy-pilot) to make the cockpit manageable. If you do have one,
+[you can try it](#the-original-controller). Nothing from the game is included
+here.
 
 ## What you get
 
@@ -69,7 +71,7 @@ the next sortie: walking, aiming, the weapons, movies and the dialogue boxes.
 - Only Mission 00 has really been played. About a dozen later missions have been started and looked at, not finished
 - With the wider windshield, the HUD and the centre monitors are stretched sideways (Windshield spread: Off undoes it)
 - Hand-tested by one person on one controller
-- The original Steel Battalion controller isn't supported yet
+- The [original Steel Battalion controller](#the-original-controller) is supported as an experiment, untested on a real one
 - It has only been tested on an NVIDIA GeForce RTX 5080. Reports from other graphics cards are very welcome.
 
 ## Getting started
@@ -79,7 +81,7 @@ the next sortie: walking, aiming, the weapons, movies and the dialogue boxes.
 - *Steel Battalion* for the original Xbox, the **North American release**, as a
   disc image (`.iso`) or its files (`default.xbe` and the media folder)
 - 64-bit Windows 10 or 11 and a graphics card that does Vulkan 1.3 or Direct3D 11
-- An Xbox-style controller (recommended)
+- An Xbox-style controller (recommended), or the [original controller](#the-original-controller)
 
 Only this release works, because Titanium Legion is built from its exact
 program. You can check your copy before downloading:
@@ -125,6 +127,32 @@ the triggers fire and lock on, and prompts take you through the start-up, one
 Hold **Tab**, or press **RB+Back**, for a card of every control in the game.
 To play the original way, without the prompts, turn Easy Pilot off on the title
 card, in the settings or with **F7**.
+
+## The original controller
+
+If you have the *Steel Battalion* controller and an Xbox-to-USB adapter, you can
+try it. **It's an experiment:** I don't have one, so nobody has tested this on
+the real thing yet. Windows has no driver ready for it, so you set one up once:
+
+1. Plug the controller straight into the PC, not into a hub.
+2. Download **[Zadig](https://zadig.akeo.ie/)**, a free tool, and run it. In
+   **Options**, tick **List All Devices**.
+3. Pick the controller in the list. Its **USB ID** must read `0A7B` `D000`.
+   **Don't change the driver of anything else**, or that device stops working.
+4. Choose **WinUSB** (a driver that comes with Windows) and press the big
+   install or replace button.
+5. Start Titanium Legion and press **F10**. **Controls > Use the original
+   controller** says whether it was found.
+
+This guide and Zadig are also one press away in the game, under **F10 >
+Controls > Steel Battalion controller**.
+
+Then try CONFIG > CONTROLLER SETTINGS > CONTROLLER FUNCTION VERIFICATION in the
+game, which shows each control as you use it. Whether it works or not, please
+[tell me how it went](https://github.com/AsukaNeo/titanium-legion/issues/2):
+close the game and attach `steel_battalion_controller.log`, which sits next to
+`titanium_legion.exe`. [More about it](docs/controls.md#the-original-controller-experimental),
+including how to undo the driver.
 
 ## Controls and settings
 

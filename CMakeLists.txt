@@ -22,6 +22,7 @@ add_executable(${PROJECT_NAME} WIN32
     src/main.c
     src/recomp_manual.c          # hand-written replacements for game functions
     src/sb_input.c               # the Steel Battalion controller from a pad and keyboard
+    src/sb_usb.c                 # the original controller, through WinUSB
     src/sb_help.c                # the prompts and the controls card over the frame
     src/game_check.c             # is this the supported default.xbe?
     src/game_import.c            # first-run setup from a disc image or folder
@@ -42,6 +43,7 @@ target_include_directories(${PROJECT_NAME} PRIVATE
 target_link_libraries(${PROJECT_NAME} PRIVATE
     xboxrecomp
     d3d11 dxgi dxguid xinput winmm
+    winusb cfgmgr32              # the original controller (sb_usb.c)
     bcrypt                       # SHA-1 for the game check
     dbghelp                      # crash reports name the guest function that faulted
 )

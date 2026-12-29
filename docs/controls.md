@@ -6,10 +6,35 @@ Legion plays it on an Xbox-style pad and the keyboard instead: the pad flies the
 VT and the keyboard works the panel. A virtual Steel Battalion controller sits
 on port 1, and every button bit and axis has been checked on the game's
 CONTROLLER FUNCTION VERIFICATION screen ([controller.md](controller.md)). The
-original controller itself isn't supported yet.
+original controller can take its place (below), as an experiment.
 
 In the game, hold **Tab** or press **RB+Back** for a card of all of it.
 Settings > Controls has a drawn **Controls reference** too.
+
+## The original controller (experimental)
+
+It needs an Xbox-to-USB adapter and a driver set up once: the steps are in the
+[README](../README.md#the-original-controller). In the game, F10 > Controls >
+**Steel Battalion controller** opens them, and says whether the controller was
+found.
+
+Its own cable is already near USB's length limit, so keep the adapter short.
+A program that uses the controller itself (a mapper, for example) has to be
+closed first, since only one can have it at a time.
+
+While it is connected, the whole panel goes to the game as it is: every button,
+the levers, pedals, gear lever, tuner dial and switches, and the game lights its
+lamps. The pad and Easy Pilot are out of the way, and the keyboard still works
+beside it. If a lever drifts or falls short, calibrate it in the game: CONFIG >
+CONTROLLER SETTINGS. CONTROLLER FUNCTION VERIFICATION there shows every
+control as you use it. Unplugged, the pad and keyboard take over again.
+
+Whether or not it works, `steel_battalion_controller.log` next to the game helps:
+it says what was found, and once the game is closed, which controls arrived.
+
+To undo it, uninstall the device in Device Manager and tick the box that
+removes its driver. The setting is saved as
+`[controls] steel_battalion_controller`.
 
 ## Easy Pilot (the default)
 
@@ -135,5 +160,5 @@ works whichever step is due. F8 turns the prompts on or off until the next run.
 
 ## Later
 
-The hope is to support the original controller itself, and HOTAS-style setups
-(stick, throttle and pedals) mapped onto the same virtual controller.
+HOTAS-style setups (stick, throttle and pedals) mapped onto the same virtual
+controller.

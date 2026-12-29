@@ -29,6 +29,10 @@
  * Menus and the start-up keep the classic layout, since the game's
  * menus want the sight-change stick and Main Weapon.
  *
+ * The original controller (sb_usb.c) takes over from the pad while it is
+ * connected: its report goes to the game as it came, and the pad layouts
+ * above are out of the way. The keyboard goes on working beside it.
+ *
  * Keys come from the game's window (xbox_FramebufferKeyDown), so they only
  * count while it has the focus. The pad is read with XInput directly, not
  * through the toolkit's pad layer, which would fold the keyboard in as a
@@ -49,12 +53,16 @@
 #include <string.h>
 
 #include "sb_input.h"
+#include "sb_usb.h"
 #include "fb_game.h"                /* xboxrecomp src/video: the Controls rows */
 #include "fb_ui.h"                  /* UI_PAD_* */
 
 extern void (*g_xbox_sb_input_hook)(int pad, uint8_t *report);
 extern void (*g_xbox_sb_lamps_hook)(int pad, const uint8_t *lamps, int n);
 extern int xbox_FramebufferKeyDown(int vk);
+extern void recomp_exit_hook_set(void (*fn)(const char *why));
+
+#define USB_SB_REPORT_IN 26         /* xboxrecomp src/usb/usb_gamepad.h */
 
 /* ---- what the controller is doing ------------------------------------- */
 
@@ -63,6 +71,7 @@ extern int xbox_FramebufferKeyDown(int vk);
 static int s_gear;
 static int s_tuner;
 static int s_toggle[5];
+static int s_real;                  /* the original controller is connected */
 
 static void set_bit(uint8_t *report, int bit)
 {
@@ -647,7 +656,7 @@ static void guide_update(DWORD now)
                  : s_stage == S_START ? TL_STEP_START
                  : s_stage == S_ENGINE ? TL_STEP_ENGINE
                  : s_stage == S_RUNNING && !s_accelerated
-                     ? (s_gear < 1 && s_guide.classic ? TL_STEP_SHIFT : TL_STEP_ACCELERATE)
+                     ? (s_gear < 1 && (s_guide.classic || s_real) ? TL_STEP_SHIFT : TL_STEP_ACCELERATE)
                  : TL_STEP_NONE;
 
     /* In a fight, one or two lamps blinking is the game asking; the whole
@@ -692,7 +701,7 @@ static int step_button(int start_down, DWORD now)
     case TL_STEP_IGNITION:
         return start_down ? SB_IGNITION : -1;
     case TL_STEP_SWITCHES:
-        if (pressed && !s_auto_flip) {
+        if (pressed && !s_auto_flip && !s_real) {   /* its switches are real */
             s_auto_flip = 1;
             s_auto_at = now;
         }
@@ -748,7 +757,7 @@ static void auto_flip(DWORD now)
 /* The layout in force on the pad right now. */
 static int simple_live(void)
 {
-    return !s_guide.classic && s_stage == S_RUNNING;
+    return !s_guide.classic && !s_real && s_stage == S_RUNNING;
 }
 
 /* The game's menus, not a mission: its mode flag is 0 only in a mission. */
@@ -1051,6 +1060,7 @@ void tl_sb_options_init(void)
     xbox_FbAddChoice(&s_fov_choice);
     xbox_FbAddChoice(&s_zoom_choice);
     xbox_FbAddChoice(&s_spread_choice);
+    tl_sbc_init();
     xbox_FbSetControlsCard(controls_card, "Controls reference",
                            "The controls in use, Easy Pilot or classic, on a controller, with the keyboard under it.");
 }
@@ -1087,6 +1097,11 @@ static const struct { int vk, bit; } s_key_map[] = {
     { '4', SB_COMM4 }, { '5', SB_COMM5 },
 };
 
+/* The game's own report buffer, not what reached the controller: a report can
+ * stay pending for good (status 0x3E5 at 0x4AF800), and then the hook below
+ * hears nothing more while the game goes on blinking. */
+#define G_LAMPS 0x4AF842
+
 static void sb_fill(int pad, uint8_t *report)
 {
     XINPUT_STATE xs;
@@ -1096,13 +1111,33 @@ static void sb_fill(int pad, uint8_t *report)
     ScriptOut sc;
     size_t i;
     int b, menu;
+    uint8_t real[USB_SB_REPORT_IN];
 
     if (pad != 0)
         return;
     menu = in_menu();
     test_mission();
+    s_real = s_guide.real = tl_sbc_report(real);
+    if (s_real) {
+        memcpy(report + 2, real + 2, 5);
+        left = real[18] | real[19] << 8;
+        middle = real[20] | real[21] << 8;
+        right = real[22] | real[23] << 8;
+        s_tuner = real[24] & 15;
+        /* 0 is between two gears: the last one stands. */
+        if (real[25] == 0xFE || real[25] == 0xFF || (real[25] >= 1 && real[25] <= 5))
+            s_gear = real[25] == 0xFE ? -1 : real[25] == 0xFF ? 0 : real[25];
+        /* The guide goes by what was pressed, whoever pressed it. */
+        if (real[2] & (1 << SB_START)) {
+            if (s_guide.step == TL_STEP_START)
+                s_start_pressed = 1;
+            else if (s_guide.step == TL_STEP_ENGINE)
+                s_engine_tried = 1;
+        }
+        s_auto_flip = 0;
+    }
     memset(&xs, 0, sizeof xs);
-    if (XInputGetState(0, &xs) == ERROR_SUCCESS)
+    if (!s_real && XInputGetState(0, &xs) == ERROR_SUCCESS)
         g = &xs.Gamepad;
     {   /* "Skip intro movies": the toolkit presses Start once a film is
          * playing (xbox_PathSetIntroSkipByPress), as a player would. */
@@ -1176,6 +1211,13 @@ static void sb_fill(int pad, uint8_t *report)
         s_tuner = (s_tuner + 15) & 15;
     for (b = 0; b < 5; b++) {
         static const int vk[5] = { '6', '7', '8', '9', '0' };
+        if (s_real) {
+            int up = (real[6] >> (SB_TOGGLE_FILTER + b - 32)) & 1;
+            if (up && !s_toggle[b] && s_guide.step == TL_STEP_SWITCHES)
+                s_flipped |= 1u << b;
+            s_toggle[b] = up;
+            continue;
+        }
         if (edge(4 + b, key(vk[b]))) {
             s_toggle[b] = !s_toggle[b];
             if (s_toggle[b] && s_guide.step == TL_STEP_SWITCHES)
@@ -1277,16 +1319,41 @@ static void sb_fill(int pad, uint8_t *report)
      * sight-change stick's second axis as (0xFFFF - v) >> 8. Its X runs the
      * other way: the verification screen moves the lever right for a value
      * above 0x7FFF. */
-    put16(report, 8, (unsigned)(0x7FFF + aim_x * 256));
-    put16(report, 10, (unsigned)(0x7FFF - aim_y * 256));
-    report[13] = (uint8_t)(int8_t)rot;
-    report[15] = (uint8_t)(int8_t)sight_x;
-    put16(report, 16, ((unsigned)(uint8_t)~(uint8_t)(int8_t)sight_y << 8) | 0xFF);
-    put16(report, 18, left);
-    put16(report, 20, middle);
-    put16(report, 22, right);
-    report[24] = (uint8_t)s_tuner;
-    report[25] = s_gear < 0 ? 0xFE : s_gear == 0 ? 0xFF : (uint8_t)s_gear;
+    if (s_real) {
+        /* Its own levers, dials and pedals, bit for bit; only the keyboard's
+         * arrows (and a script) come on top. */
+        memcpy(report + 7, real + 7, USB_SB_REPORT_IN - 7);
+        if (aim_x) put16(report, 8, (unsigned)(0x7FFF + aim_x * 256));
+        if (aim_y) put16(report, 10, (unsigned)(0x7FFF - aim_y * 256));
+        if (rot) report[13] = (uint8_t)(int8_t)rot;
+        if (sight_x) report[15] = (uint8_t)(int8_t)sight_x;
+        if (sight_y) put16(report, 16, ((unsigned)(uint8_t)~(uint8_t)(int8_t)sight_y << 8) | 0xFF);
+        if (sc.pedals & 1) put16(report, 18, left);
+        if (sc.pedals & 2) put16(report, 20, middle);
+        if (sc.pedals & 4) put16(report, 22, right);
+    } else {
+        put16(report, 8, (unsigned)(0x7FFF + aim_x * 256));
+        put16(report, 10, (unsigned)(0x7FFF - aim_y * 256));
+        report[13] = (uint8_t)(int8_t)rot;
+        report[15] = (uint8_t)(int8_t)sight_x;
+        put16(report, 16, ((unsigned)(uint8_t)~(uint8_t)(int8_t)sight_y << 8) | 0xFF);
+        put16(report, 18, left);
+        put16(report, 20, middle);
+        put16(report, 22, right);
+        report[24] = (uint8_t)s_tuner;
+        report[25] = s_gear < 0 ? 0xFE : s_gear == 0 ? 0xFF : (uint8_t)s_gear;
+    }
+
+    /* The lamps, from the game's own copy (G_LAMPS says why). */
+    if (guest())
+        tl_sbc_lamps(guest() + G_LAMPS);
+    {   /* by now the toolkit has set its own hook, which this one runs too */
+        static int hooked;
+        if (s_real && !hooked) {
+            hooked = 1;
+            recomp_exit_hook_set(tl_sbc_at_window_exit);
+        }
+    }
 
     /* TL_SB_PEEK=1: what the game made of it, every 2 s -- its gear
      * (0x351C58), its mode flag (0x3B9400, 1 in menus) and the first 14
@@ -1316,11 +1383,6 @@ static void sb_fill(int pad, uint8_t *report)
 /* ---- the lamps ---------------------------------------------------------- */
 
 static uint8_t s_lamps[20];
-
-/* The game's own report buffer, not what reached the controller: a report can
- * stay pending for good (status 0x3E5 at 0x4AF800), and then the hook below
- * hears nothing more while the game goes on blinking. */
-#define G_LAMPS 0x4AF842
 
 int tl_sb_lamp(int lamp)
 {

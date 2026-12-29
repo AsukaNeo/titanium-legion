@@ -31,7 +31,7 @@
   ],
   "help": [
     "Hand-testing the pad and keyboard mapping",
-    "Supporting the original controller and HOTAS-style setups"
+    "Trying the original Steel Battalion controller, or HOTAS-style setups"
   ],
-  "notes": "Beta (0.4). Keyboard and gamepad first; support for the original controller or HOTAS-style setups is a later goal. Mission 00 plays through to the story scenes at about 30 fps with everything on the GPU, with a widescreen cockpit. Later missions start, but have not been played through."
+  "notes": "Beta (0.4). Keyboard and gamepad first; the original controller is supported as an experiment, not yet tested on a real one. HOTAS-style setups are a later goal. Mission 00 plays through to the story scenes at about 30 fps with everything on the GPU, with a widescreen cockpit. Later missions start, but have not been played through."
 }
