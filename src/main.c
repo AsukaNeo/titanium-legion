@@ -421,6 +421,7 @@ static void tl_portable_saves(const char *old_dir)
 }
 
 extern void xbox_LauncherRun(const char *version);
+extern void xbox_LauncherVersion(const char *version);
 extern void tl_sb_options_init(void); /* sb_input.c */
 extern int xbox_FramebufferWindowGpu(void);
 
@@ -428,6 +429,7 @@ static void tl_launcher(void)
 {
     const char *v = getenv("RECOMP_LAUNCHER");
     int on = v ? strcmp(v, "0") != 0 : !getenv("RECOMP_WATCHDOG_SECS") && !getenv("RECOMP_PAD_LIVE");
+    xbox_LauncherVersion(TL_VERSION);    /* the About page, with or without the title card */
     if (!on)
         return;
     xbox_LauncherRun(TL_VERSION);
@@ -687,6 +689,35 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
     /* Unbuffered output for immediate visibility during debugging */
     setvbuf(stdout, NULL, _IONBF, 0);
     setvbuf(stderr, NULL, _IONBF, 0);
+
+#ifdef TL_RELEASE
+    /* The zip ships no titaniumlegion.ini, so unzipping an update over an
+     * older copy can't reset anyone's settings. The first start writes one
+     * beside the exe from the defaults linked into it
+     * (assets/titanium-legion-defaults.ini); an existing file is never touched. */
+    {
+        HRSRC res = FindResourceA(NULL, "RECOMP_DEFAULTS", (LPCSTR)RT_RCDATA);
+        HGLOBAL mem = res ? LoadResource(NULL, res) : NULL;
+        const char *src = mem ? (const char *)LockResource(mem) : NULL;
+        DWORD size = src ? SizeofResource(NULL, res) : 0, k, wrote;
+        char ini[MAX_PATH], *slash;
+        HANDLE f = INVALID_HANDLE_VALUE;
+        GetModuleFileNameA(NULL, ini, MAX_PATH);
+        if ((slash = strrchr(ini, '\\')) != NULL)
+            slash[1] = 0;
+        strncat(ini, "titaniumlegion.ini", sizeof ini - strlen(ini) - 1);
+        if (size)
+            f = CreateFileA(ini, GENERIC_WRITE, 0, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
+        if (f != INVALID_HANDLE_VALUE) {
+            for (k = 0; k < size; k++) {
+                if (src[k] == '\r')
+                    continue;
+                WriteFile(f, src[k] == '\n' ? "\r\n" : &src[k], src[k] == '\n' ? 2 : 1, &wrote, NULL);
+            }
+            CloseHandle(f);
+        }
+    }
+#endif
 
     printf("=== " TL_APP " ===\n");
     printf("Loading XBE...\n");

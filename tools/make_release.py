@@ -13,7 +13,8 @@ src/recomp/gen copied in. This script:
   1. configures build-release/ with -DTL_RELEASE=ON (no search of this
      machine's game folders; see CMakeLists.txt) and builds it;
   2. assembles dist/TitaniumLegion-<version>/ from an allow-list: the game, a short
-     player README, a default titaniumlegion.ini, the licences;
+     player README, the licences (no titaniumlegion.ini: the exe writes one on
+     first start, so unzipping an update never resets settings);
   3. zips it, then checks the zip holds exactly the allow-list, no game files,
      and no piece of the --xbe (the game's own program) inside the exe.
 
@@ -32,15 +33,6 @@ ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 TOOLKIT = os.path.abspath(os.path.join(ROOT, "..", "xboxrecomp"))
 BUILD = os.path.join(ROOT, "build-release")
 DIST = os.path.join(ROOT, "dist")
-
-DEFAULT_INI = """; Titanium Legion settings. F10 opens the settings menu, which adds the rest
-; here when it saves.
-[controls]
-; scheme: simple (Easy Pilot) or classic.
-scheme=simple
-; aim_sensitivity: how far the right stick pushes the aiming lever, 10 to 100.
-aim_sensitivity=70
-"""
 
 
 def runtime_dlls():
@@ -68,10 +60,11 @@ def allow_list(game_exe):
     return {
         "titanium_legion.exe": game_exe,
         "README.txt": None,                     # generated
+        # How RecompLauncher sets the game up; the game itself never reads it.
+        "recomplauncher.json": os.path.join(ROOT, "recomplauncher.json"),
         **runtime_dlls(),
         # No vulkan.pipelist: its vertex shaders are translated from the game's own
         # vertex programs. Each player's PC builds its own in shadercache.
-        "titaniumlegion.ini": None,                # generated
         "licenses/TitaniumLegion-LICENSE.txt": os.path.join(ROOT, "LICENSE"),
         "licenses/TitaniumLegion-NOTICE.txt": os.path.join(ROOT, "NOTICE"),
         "licenses/xboxrecomp-LICENSE.txt": os.path.join(TOOLKIT, "LICENSE"),
@@ -119,7 +112,7 @@ def verify(zip_path, names, exes, xbes):
         problems.append("zip contents differ from the allow-list: %s" %
                         sorted(set(rel) ^ set(names)))
     for n in rel:
-        if n.lower().endswith(FORBIDDEN_EXT):
+        if n.lower().endswith(FORBIDDEN_EXT) and n != "recomplauncher.json":
             problems.append("forbidden file type in zip: " + n)
     if not xbes:
         problems.append("no --xbe given: the exes were not checked for game code")
@@ -189,8 +182,6 @@ def main():
     readme = open(os.path.join(ROOT, "tools", "release_readme.txt"), encoding="utf-8").read()
     with open(os.path.join(stage, "README.txt"), "w", encoding="utf-8", newline="\r\n") as f:
         f.write(readme.replace("{version}", version))
-    with open(os.path.join(stage, "titaniumlegion.ini"), "w", encoding="utf-8", newline="\r\n") as f:
-        f.write(DEFAULT_INI)
 
     zip_path = os.path.join(DIST, name + "-windows-x64.zip")
     if os.path.exists(zip_path):
