@@ -15,7 +15,7 @@
     "Windows"
   ],
   "toolchain": "Xboxrecomp",
-  "approach": "Static recompilation of the XBE to C with xboxrecomp; NV2A pushbuffers drawn by a Direct3D 11 back end with the CPU rasteriser as fallback; a virtual Steel Battalion controller played from a pad and the keyboard",
+  "approach": "Static recompilation of the XBE to C with xboxrecomp; NV2A pushbuffers drawn by a Vulkan back end (Direct3D 11 optional); a virtual Steel Battalion controller played from a pad and the keyboard",
   "started": "2026-10-28",
   "maintainers": [
     {
