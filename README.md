@@ -18,6 +18,7 @@
 <p align="center">
   <a href="https://decompbuddy.com/games/steel-battalion-titanium-legion-xbox"><img alt="Listed on Decomp Buddy" src="https://decompbuddy.com/badge.svg"></a>
   <a href="https://decompbuddy.com/games/steel-battalion-titanium-legion-xbox?install"><img alt="Install With Decomp Buddy" src="https://decompbuddy.com/install-button.svg"></a>
+  <a href="https://recomplauncher.com/game/titanium-legion"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="28"></a>
 </p>
 
 <p align="center">
