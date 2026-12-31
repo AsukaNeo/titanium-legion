@@ -27,34 +27,33 @@
   &nbsp;·&nbsp; <a href="#controls-and-settings">Settings</a>
   &nbsp;·&nbsp; <a href="#if-something-goes-wrong">Troubleshooting</a>
   &nbsp;·&nbsp; <a href="https://github.com/AsukaNeo/titanium-legion/issues">Report a bug</a>
-  &nbsp;·&nbsp; <a href="#more-from-me">More from me</a>
   &nbsp;·&nbsp; <a href="https://ko-fi.com/asukaneo">Support on Ko-fi</a>
 </p>
 
 > [!WARNING]
 > **This is an in-progress beta, not a finished port.** The first mission plays
 > on a normal controller, but the later ones have only been started, not played
-> through, and only one person has played it by hand, on one controller. Things
+> through, and has been limited in testing overall. Things
 > will change, break and get fixed from one build to the next. If you try it, please
 > [open an issue](https://github.com/AsukaNeo/titanium-legion/issues) for
-> anything you hit.
+> anything you hit to help get this across the finish line.
 
 ## About
 
-*Steel Battalion* (2002) put you in the cockpit of a walking tank, a Vertical
+*Steel Battalion* (2002) put you in the cockpit of a Vertical
 Tank, with a controller made for it alone: two sticks, three pedals, a gear lever
-and about 40 buttons, including an eject button under a flip cover. **Titanium
+and about 40 buttons, including an eject button under a flip cover that prevented the death of your character and a wipe of your game save if you didn't do it in time. **Titanium
 Legion** turns the game's own Xbox code into C and compiles it for a modern PC,
-so it runs natively, no emulator. Since few people still have that controller,
-it plays on an ordinary pad and the keyboard instead, with
-[Easy Pilot](#easy-pilot) to make the cockpit manageable. If you do have one,
+so it runs natively, no emulator. Initial support of the original controller is implemented,
+and it can be played on an ordinary pad and the keyboard instead, with
+[Easy Pilot](#easy-pilot) to make the game playable without the original controller. If you do have one,
 [you can try it](#the-original-controller). Nothing from the game is included
-here.
+here, provide your own copy.
 
 ## What you get
 
-Mission 00 plays from the cockpit start-up to its end, into the story scenes and
-the next sortie: walking, aiming, the weapons, movies and the dialogue boxes.
+Intro movies, first mission seem to work fine until the end. Later missions when skipping around have some graphics/completion issues as well to resolve. This is a beta working
+towards a fully playable release. Enhancements are all in progress work and can break some aspects of the game's graphics.
 
 ### Enhancements
 
@@ -68,11 +67,11 @@ the next sortie: walking, aiming, the weapons, movies and the dialogue boxes.
 
 ### In progress and known issues
 
-- The frame rate is about 30 in the cockpit; it hasn't been measured in a heavy fight
+- The frame rate is about 30 in the cockpit; it can drop in busy scenes.
 - Only Mission 00 has really been played. About a dozen later missions have been started and looked at, not finished
 - With the wider windshield, the HUD and the centre monitors are stretched sideways (Windshield spread: Off undoes it)
-- Hand-tested by one person on one controller
-- The [original Steel Battalion controller](#the-original-controller) is supported as an experiment, untested on a real one
+- Dev has only tested with the easy pilot settings.
+- The [original Steel Battalion controller](#the-original-controller) is supported as an experiment, tested on at least one real one.
 - It has only been tested on an NVIDIA GeForce RTX 5080. Reports from other graphics cards are very welcome.
 
 ## Getting started
@@ -132,8 +131,8 @@ card, in the settings or with **F7**.
 ## The original controller
 
 If you have the *Steel Battalion* controller and an Xbox-to-USB adapter, you can
-try it. **It's an experiment:** I don't have one, so nobody has tested this on
-the real thing yet. Windows has no driver ready for it, so you set one up once:
+try it. **It's an experiment:** I don't have one to try with yet, but I have at least one report of it working. 
+Still under development. Windows has no default driver ready for it, so you set one up once:
 
 1. Plug the controller straight into the PC, not into a hub.
 2. Download **[Zadig](https://zadig.akeo.ie/)**, a free tool, and run it. In
